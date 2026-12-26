@@ -58,12 +58,36 @@ jobs:
           bash -n tools/create-private-xcode-archive.sh src/build_idroid.sh
           python3 -m py_compile src/*.py tests/*.py
           python3 - <<'PY'
-          import pathlib, yaml
+          import pathlib, re, yaml
           for pattern in ("action.yml", ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/*.yml", ".github/workflows/*.yml", "examples/*.yml"):
               for path in sorted(pathlib.Path(".").glob(pattern)):
                   data = yaml.safe_load(path.read_text(encoding="utf-8"))
                   assert isinstance(data, dict), f"Invalid YAML object in {path}"
                   print(f"YAML OK: {path}")
+
+          action = yaml.safe_load(pathlib.Path("action.yml").read_text(encoding="utf-8"))
+          name = str(action.get("name", "")).strip()
+          author = str(action.get("author", "")).strip()
+          desc = str(action.get("description", "")).strip()
+          branding = action.get("branding") or {}
+          icon = str(branding.get("icon", "")).strip()
+          color = str(branding.get("color", "")).strip()
+          allowed_colors = {"white", "yellow", "blue", "green", "orange", "red", "purple", "gray-dark"}
+          allowed_feather_icons = {
+              "activity", "airplay", "alert-circle", "alert-octagon", "alert-triangle", "archive",
+              "award", "box", "briefcase", "check", "check-circle", "cloud", "code", "command",
+              "compass", "cpu", "database", "download", "edit", "file", "folder", "git-branch",
+              "git-commit", "git-merge", "git-pull-request", "globe", "hard-drive", "hash",
+              "layers", "lock", "monitor", "package", "play", "refresh-cw", "send", "server",
+              "settings", "shield", "sliders", "smartphone", "star", "tablet", "tag", "terminal",
+              "tool", "truck", "upload", "zap",
+          }
+          assert name, "action.yml 'name' must be non-empty"
+          assert author, "action.yml 'author' must be non-empty"
+          assert desc and len(desc) <= 125, f"action.yml 'description' must be 1..125 chars, got {len(desc)}"
+          assert re.fullmatch(r"[a-z0-9-]+", icon) and icon in allowed_feather_icons, f"Invalid Feather branding.icon: {icon!r}"
+          assert color in allowed_colors, f"Invalid branding.color: {color!r}"
+          print(f"Marketplace metadata OK: name={name!r}, author={author!r}, desc_len={len(desc)}, branding={icon}/{color}")
           PY
 
       - name: Run pytest suite (including live rcodesign & dist/post.mjs tests)

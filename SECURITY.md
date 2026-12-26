@@ -6,7 +6,7 @@ Security fixes and workflow hardening updates are maintained on the current rele
 
 | Version | Supported |
 | :--- | :--- |
-| `v1` (`v0.1.x` / `v1.x`) | Yes |
+| `v1` (`v1.x`) | Yes |
 | Older snapshots / unpinned branches | No |
 
 ## Secret Handling & Clean-Room Boundaries
