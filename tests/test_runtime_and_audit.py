@@ -417,7 +417,7 @@ def test_find_llvm_symbolizer_descending_order(monkeypatch: pytest.MonkeyPatch) 
             return "/usr/bin/llvm-symbolizer-19"
         return None
 
-    monkeypatch.setattr("src.ipa_audit_and_upload.os.name", "nt")
+    monkeypatch.setattr("src.ipa_audit_and_upload.os.access", lambda *a, **k: False)
     monkeypatch.setattr("src.ipa_audit_and_upload.shutil.which", fake_which)
 
     found = find_llvm_symbolizer()
@@ -663,7 +663,9 @@ def test_test_binary_zero_xcode_flow_and_crash_symbolication(
             self._rc = 134
 
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FakeProc)
-    monkeypatch.setattr("src.runtime_testing.os.name", "nt")
+    monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "tb_scrub.json"))
     summary_file = tmp_path / "tb_summary.md"
     result = run_test_binary(
         binary_path=test_bin,
@@ -923,7 +925,9 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
 
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FakeBootProc)
     monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_run)
-    monkeypatch.setattr("src.runtime_testing.os.name", "nt")
+    monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "boot_scrub.json"))
 
     ipa = _build_ipa(tmp_path / "App.ipa")
 
