@@ -54,20 +54,28 @@ from src.runtime_testing import (
     RuntimeEnvironment,
     SYSTEM_PROFILES,
     UiAction,
+    _ad_hoc_sign_if_unsigned_macho,
+    _compile_and_install_guest_boot_helper,
+    _prepare_root_dir_for_device,
     _resolve_panel_script,
+    _resolve_sym_script,
     build_boot_ikernel_command,
-    build_install_app_command,
     build_panel_command,
+    build_panel_env,
     build_test_binary_command,
     compute_wav_rms,
     get_system_profile,
     parse_app_groups_input,
     parse_ui_script,
+    resolve_ipsw_url,
+    resolve_or_build_idroid,
     run_boot_and_test,
     run_test_binary,
     should_enable_dynamic_island,
+    stage_boot_guest_plan,
     verify_wav_non_silent,
 )
+from src import stage_rootfs
 
 LC_SEGMENT_64 = 0x19
 LC_MAIN = 0x80000028
@@ -700,7 +708,7 @@ def test_test_binary_zero_xcode_flow_and_crash_symbolication(
 def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> None:
     expected_defaults = {
         "ios": "iPhone14,7",
-        "ipados": "iPad13,18",
+        "ipados": "iPad14,1",
         "watchos": "Watch7,1",
         "tvos": "AppleTV14,1",
         "macos": "MacBookAir10,1",
@@ -710,6 +718,12 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
         assert resolved_sys == sys_key
         assert resolved_model == expected_model
         assert profile is SYSTEM_PROFILES[sys_key]
+        assert resolve_ipsw_url(sys_key).startswith("https://updates.cdn-apple.com/")
+
+    # Legacy iPad13,18 alias maps cleanly to fwprep-required iPad14,1
+    assert get_system_profile("ipados", "iPad13,18")[1] == "iPad14,1"
+    assert SYSTEM_PROFILES["tvos"]["is_ota_aea"] is True
+    assert SYSTEM_PROFILES["tvos"]["default_ipsw_url"].endswith(".aea")
 
     # Dynamic Island resolution
     assert should_enable_dynamic_island("auto", "iPhone14,7") is False
@@ -726,6 +740,7 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
         dynamic_island="auto",
         gpu_record=True,
         panel_port=9090,
+        extra_env={"IDROID_CLIPBOARD_TEXT": "clip", "IDROID_GPS_LAT": "35.68"},
     )
     assert "--device-model" in boot_cmd and "iPhone16,1" in boot_cmd
     gpu_idx = boot_cmd.index("--gpu-record")
@@ -733,6 +748,8 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     di_idx = boot_cmd.index("--dynamic-island")
     assert boot_cmd[di_idx + 1] == "activities"
     assert "OS_ACTIVITY_DT_MODE=1" in boot_cmd
+    assert "IDROID_CLIPBOARD_TEXT=clip" in boot_cmd
+    assert "IDROID_GPS_LAT=35.68" in boot_cmd
     assert boot_cmd[-1] == "/sbin/launchd"
 
     # Boot ikernel with explicit dynamic-island=always and custom gpu_record_path
@@ -749,36 +766,44 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     assert boot_cmd_always[boot_cmd_always.index("--gpu-record") + 1] == str(Path("/tmp/custom-gpu.bin"))
     assert boot_cmd_always[boot_cmd_always.index("--dynamic-island") + 1] == "always"
 
-    # panel.py discovery prefers upstream iDroid tools/panel.py over scripts/panel.py
+    # panel.py & sym.sh discovery prefers iDroid-src/tools/panel.py and falls back to cached ikernel dir
     probe_wd = tmp_path / "panel-probe"
+    cached_bin_dir = tmp_path / "cached-idroid"
+    cached_panel = cached_bin_dir / "tools" / "panel.py"
+    cached_sym = cached_bin_dir / "scripts" / "sym.sh"
+    cached_panel.parent.mkdir(parents=True)
+    cached_sym.parent.mkdir(parents=True)
+    cached_panel.write_text("# cached panel\n", encoding="utf-8")
+    cached_sym.write_text("# cached sym\n", encoding="utf-8")
+    assert _resolve_panel_script(probe_wd, cached_bin_dir / "ikernel") == cached_panel
+    assert _resolve_sym_script(probe_wd, cached_bin_dir / "ikernel") == cached_sym
+
     scripts_panel = probe_wd / "iDroid-src" / "scripts" / "panel.py"
     scripts_panel.parent.mkdir(parents=True)
     scripts_panel.write_text("# fallback\n", encoding="utf-8")
-    assert _resolve_panel_script(probe_wd) == scripts_panel
+    assert _resolve_panel_script(probe_wd, cached_bin_dir / "ikernel") == scripts_panel
     tools_panel = probe_wd / "iDroid-src" / "tools" / "panel.py"
     tools_panel.parent.mkdir(parents=True)
     tools_panel.write_text("# upstream\n", encoding="utf-8")
-    assert _resolve_panel_script(probe_wd) == tools_panel
+    assert _resolve_panel_script(probe_wd, cached_bin_dir / "ikernel") == tools_panel
 
-    # App group install command builder
+    # App groups CSV parser
     groups = parse_app_groups_input("group.com.example.shared, group.com.example.widget")
     assert groups == ["group.com.example.shared", "group.com.example.widget"]
-    install_cmd = build_install_app_command(
-        Path("/opt/bin/fwprep"),
-        Path("/tmp/work/root"),
-        Path("/tmp/Demo.ipa"),
-        app_groups=groups,
-    )
-    assert install_cmd.count("--app-group") == 2
-    assert "group.com.example.shared" in install_cmd
-    assert "group.com.example.widget" in install_cmd
 
-    # Declarative ui-script parser + panel.py commands (including watchOS crown, shot, listen)
+    # Upstream tools/panel.py contract: NO --port, IDROID_PANEL_PORT env, 0..1 coord normalization,
+    # ms -> s duration conversion, and `listen <out.wav> <seconds>` argument order!
+    panel_env = build_panel_env(9090, base_env={"EXISTING": "1"})
+    assert panel_env["IDROID_PANEL_PORT"] == "9090"
+    assert panel_env["EXISTING"] == "1"
+
     script = """
     # Watch & iOS test flow
-    tap 120 340
-    swipe 100 500 100 100
-    hold 150 200 750
+    tap 195 420
+    tap 0.25 0.75
+    tap 585 1266
+    swipe 195 600 195 200 500
+    hold 195 420 750
     key home
     crown -3.5
     wait 1.5
@@ -787,6 +812,8 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     """
     actions = parse_ui_script(script)
     assert [a.kind for a in actions] == [
+        "tap",
+        "tap",
         "tap",
         "swipe",
         "hold",
@@ -799,21 +826,42 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     out_dir = tmp_path / "artifacts"
     panel = Path("/tmp/work/iDroid-src/tools/panel.py")
 
-    crown_cmd = build_panel_command(panel, 9090, actions[4], out_dir, python_bin="python3")
-    assert crown_cmd == ["python3", str(panel), "--port", "9090", "crown", "-3.5"]
+    # Logical iOS points (390x844) -> 0..1 normalized
+    tap_logical = build_panel_command(panel, actions[0], out_dir, python_bin="python3", logical_size=(390, 844), scale=3)
+    assert "--port" not in tap_logical
+    assert tap_logical == ["python3", str(panel), "tap", "0.5", "0.49763"]
 
-    shot_cmd = build_panel_command(panel, 9090, actions[6], out_dir, python_bin="python3")
-    assert shot_cmd == ["python3", str(panel), "--port", "9090", "shot", str(out_dir / "launch.png")]
+    # Already normalized 0..1 coordinates preserved as-is
+    tap_norm = build_panel_command(panel, actions[1], out_dir, python_bin="python3", logical_size=(390, 844), scale=3)
+    assert tap_norm == ["python3", str(panel), "tap", "0.25", "0.75"]
 
-    listen_cmd = build_panel_command(panel, 9090, actions[7], out_dir, python_bin="python3")
+    # Physical pixels (1170x2532 @3x) -> 0..1 normalized
+    tap_phys = build_panel_command(panel, actions[2], out_dir, python_bin="python3", logical_size=(390, 844), scale=3)
+    assert tap_phys == ["python3", str(panel), "tap", "0.5", "0.5"]
+
+    # Swipe with ms duration -> seconds
+    swipe_cmd = build_panel_command(panel, actions[3], out_dir, python_bin="python3", logical_size=(390, 844), scale=3)
+    assert swipe_cmd[:3] == ["python3", str(panel), "swipe"]
+    assert swipe_cmd[3] == "0.5"
+    assert swipe_cmd[-1] == "0.5"
+
+    # Hold with 750ms -> 0.75s
+    hold_cmd = build_panel_command(panel, actions[4], out_dir, python_bin="python3", logical_size=(390, 844), scale=3)
+    assert hold_cmd == ["python3", str(panel), "hold", "0.5", "0.49763", "0.75"]
+
+    crown_cmd = build_panel_command(panel, actions[6], out_dir, python_bin="python3")
+    assert crown_cmd == ["python3", str(panel), "crown", "-3.5"]
+
+    shot_cmd = build_panel_command(panel, actions[8], out_dir, python_bin="python3")
+    assert shot_cmd == ["python3", str(panel), "shot", str(out_dir / "launch.png")]
+
+    listen_cmd = build_panel_command(panel, actions[9], out_dir, python_bin="python3")
     assert listen_cmd == [
         "python3",
         str(panel),
-        "--port",
-        "9090",
         "listen",
-        "3",
         str(out_dir / "audio.wav"),
+        "3",
     ]
 
 
@@ -911,12 +959,14 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
     )
 
     scenario = {"os_log": "App launched cleanly\n", "freq_hz": 440.0}
-    panel_calls: list[list[str]] = []
+    panel_calls: list[tuple[list[str], dict[str, str]]] = []
+    boot_cmds: list[list[str]] = []
 
     class _FakeBootProc:
         pid = 515151
 
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def __init__(self, cmd: list[str], *args: Any, **kwargs: Any) -> None:
+            boot_cmds.append(list(cmd))
             self.stdout = io.StringIO(scenario["os_log"])
             self._rc: int | None = None
 
@@ -931,23 +981,25 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
             self._rc = -9
 
     def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        panel_calls.append(cmd)
+        panel_calls.append((list(cmd), dict(kwargs.get("env") or {})))
         if "shot" in cmd:
             Path(cmd[-1]).write_bytes(_make_png(120, 120))
         elif "listen" in cmd:
-            _write_wav(Path(cmd[-1]), freq_hz=scenario["freq_hz"])
+            # Upstream tools/panel.py: listen <out.wav> <seconds>
+            _write_wav(Path(cmd[-2]), freq_hz=scenario["freq_hz"])
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FakeBootProc)
     monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_run)
     monkeypatch.setattr("src.ipa_audit_and_upload.subprocess.run", fake_run)
+    monkeypatch.setattr("src.runtime_testing._is_posix_host", lambda: False)
     monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
     monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
     monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "boot_scrub.json"))
 
     ipa = _build_ipa(tmp_path / "App.ipa")
 
-    # 1. Passing run: GPS, clipboard, screenshot, non-silent 440Hz audio
+    # 1. Passing run: boot-plan.env staging, clipboard/GPS env, normalized tap, shot, non-silent 440Hz audio
     out_ok = tmp_path / "out_ok"
     res_ok = run_boot_and_test(
         system="ios",
@@ -956,7 +1008,7 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
         gps_lat="37.7749",
         gps_lon="-122.4194",
         clipboard_text="hello-world",
-        ui_script="tap 50 50\nshot home.png\nlisten 1 out.wav\n",
+        ui_script="tap 195 420\nshot home.png\nlisten 1 out.wav\n",
         verify_non_silent_audio=True,
         audio_rms_threshold=0.002,
         output_dir=out_ok,
@@ -967,9 +1019,29 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
     assert res_ok["crash_detected"] is False
     assert res_ok["audio_check"]["passed"] is True
     assert Path(res_ok["screenshot_paths"][0]).is_file()
-    assert any("gps" in c and "37.7749" in c for c in panel_calls)
-    assert any("clipboard" in c and "hello-world" in c for c in panel_calls)
-    assert any("--app-group" in c and "group.com.example.shared" in c for c in panel_calls)
+
+    # Verify zero fake fwprep install-app / panel.py launch/gps/clipboard calls!
+    assert all("install-app" not in c for c, _ in panel_calls)
+    assert all("--port" not in c for c, _ in panel_calls)
+    assert all("IDROID_PANEL_PORT" in env for _, env in panel_calls)
+    assert any(c[-3:] == ["tap", "0.5", "0.49763"] for c, _ in panel_calls)
+    assert any(c[-3] == "listen" and c[-1] == "1" for c, _ in panel_calls)
+
+    # Verify boot-plan.env, staged .app, clipboard file, and ikernel extra_env!
+    plan_text = (root_dir / "private" / "var" / "idroid" / "boot-plan.env").read_text(encoding="utf-8")
+    assert "BUNDLE_ID=com.example.demo" in plan_text
+    assert "STAGED_APP=/private/var/idroid/staged/DemoApp.app" in plan_text
+    assert "APP_GROUPS=group.com.example.shared" in plan_text
+    assert "GPS_LAT=37.7749" in plan_text
+    assert "GPS_LON=-122.4194" in plan_text
+    assert "CLIPBOARD_TEXT=hello-world" in plan_text
+    assert (root_dir / "private" / "var" / "idroid" / "staged" / "DemoApp.app" / "Info.plist").is_file()
+    assert (
+        root_dir / "private" / "var" / "mobile" / "Library" / "Caches" / "idroid-clipboard.txt"
+    ).read_text(encoding="utf-8") == "hello-world"
+    assert "IDROID_CLIPBOARD_TEXT=hello-world" in boot_cmds[0]
+    assert "IDROID_GPS_LAT=37.7749" in boot_cmds[0]
+    assert "IDROID_GPS_LON=-122.4194" in boot_cmds[0]
 
     # 2. Failing run: silent .wav triggers verify_non_silent_audio failure
     scenario["freq_hz"] = None
@@ -1069,3 +1141,258 @@ def test_powershell_launcher_ast_and_x86_64_signposting() -> None:
     assert "ShintoKosei/macos-cross-action" in combined
     assert "macos-cross remote-test" in combined
     assert "ubuntu-24.04-arm" in combined
+
+
+# ---------------------------------------------------------------------------
+# 7. v1.0.1 Upstream iDroid Fixes: .idroid-device switch, auto-sign, boot plan, helper & cache
+# ---------------------------------------------------------------------------
+
+
+def test_idroid_device_marker_and_safe_rootfs_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. unpack_macos_rootfs writes .idroid-device marker
+    root_dir = tmp_path / "root"
+    fw_dir = tmp_path / "fw"
+    fw_dir.mkdir()
+    monkeypatch.setattr(
+        stage_rootfs.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0),
+    )
+    stage_rootfs.unpack_macos_rootfs(
+        tmp_path / "fwprep", tmp_path / "ikernel", fw_dir, root_dir, device="MacBookAir10,1"
+    )
+    assert (root_dir / ".idroid-device").read_text(encoding="utf-8").strip() == "MacBookAir10,1"
+
+    # 2. Matching device keeps root_dir untouched
+    sentinel = root_dir / "keep.txt"
+    sentinel.write_text("stay", encoding="utf-8")
+    assert _prepare_root_dir_for_device(root_dir, "MacBookAir10,1") is False
+    assert sentinel.is_file()
+
+    # 3. Mismatched device refuses rmtree if workspace bind mount is still mounted
+    ws_mount = root_dir / "work" / "workspace"
+    ws_mount.mkdir(parents=True)
+    monkeypatch.setattr("src.runtime_testing._unmount_if_mounted", lambda p: False)
+    with pytest.raises(RuntimeError, match="still mounted"):
+        _prepare_root_dir_for_device(root_dir, "iPhone14,7")
+    assert root_dir.exists()
+
+    # 4. Mismatched device cleanly removes root_dir once bind mount is unmounted
+    monkeypatch.setattr("src.runtime_testing._unmount_if_mounted", lambda p: True)
+    assert _prepare_root_dir_for_device(root_dir, "iPhone14,7") is True
+    assert not root_dir.exists()
+
+
+def test_test_binary_auto_ad_hoc_signs_unsigned_macho(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Build an unsigned 64-bit ARM64 Mach-O (no LC_CODE_SIGNATURE)
+    page_size = 0x4000
+    cmd_text = struct.pack(
+        "<II16sQQQQiiii", LC_SEGMENT_64, 72, _pad16(b"__TEXT"), 0x100000000, page_size, 0, page_size, 7, 5, 0, 0
+    )
+    header = struct.pack("<IiiIIIII", MH_MAGIC_64, CPU_TYPE_ARM64, 0, MH_EXECUTE, 1, len(cmd_text), 0, 0)
+    unsigned_macho = header + cmd_text + b"\x00" * (page_size - len(header) - len(cmd_text))
+
+    unsigned_file = tmp_path / "unsigned_test"
+    unsigned_file.write_bytes(unsigned_macho)
+    signed_file = tmp_path / "signed_test"
+    signed_file.write_bytes(_make_macho_with_entitlements())
+
+    fake_rcodesign = tmp_path / "bin" / "rcodesign"
+    sign_cmds: list[list[str]] = []
+    monkeypatch.setattr("src.runtime_testing._is_posix_host", lambda: True)
+    monkeypatch.setattr("src.runtime_testing.ensure_rcodesign", lambda wd: fake_rcodesign)
+    monkeypatch.setattr(
+        "src.runtime_testing.subprocess.run",
+        lambda cmd, **kw: (sign_cmds.append(list(cmd)), subprocess.CompletedProcess(cmd, 0))[1],
+    )
+
+    assert _ad_hoc_sign_if_unsigned_macho(unsigned_file, tmp_path) is True
+    assert sign_cmds == [[str(fake_rcodesign), "sign", str(unsigned_file)]]
+
+    # Already signed Mach-O must NOT be re-signed
+    sign_cmds.clear()
+    assert _ad_hoc_sign_if_unsigned_macho(signed_file, tmp_path) is False
+    assert sign_cmds == []
+
+
+def test_stage_boot_guest_plan_app_groups_watchos_skip_and_helper_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "plan_scrub.json"))
+    ipa = _build_ipa(tmp_path / "GroupApp.ipa")
+
+    # 1. iOS staging with app_groups re-signs PlugIns/*.appex + main .app bottom-up with entitlements
+    work_dir = tmp_path / "work"
+    root_dir = work_dir / "root"
+    idroid_var = root_dir / "private" / "var" / "idroid"
+    idroid_var.mkdir(parents=True)
+    (idroid_var / "boot-ready").write_text("stale\n", encoding="utf-8")
+    (idroid_var / "home-ready").write_text("stale\n", encoding="utf-8")
+
+    sign_invocations: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_sign_run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        ent_data: dict[str, Any] = {}
+        if "--entitlements-xml-path" in cmd:
+            ent_file = Path(cmd[cmd.index("--entitlements-xml-path") + 1])
+            ent_data = plistlib.loads(ent_file.read_bytes())
+        sign_invocations.append((list(cmd), ent_data))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    fake_rcodesign = tmp_path / "bin" / "rcodesign"
+    fake_fwprep = tmp_path / "bin" / "fwprep"
+    monkeypatch.setattr("src.runtime_testing._is_posix_host", lambda: True)
+    monkeypatch.setattr("src.runtime_testing.ensure_rcodesign", lambda wd: fake_rcodesign)
+    monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_sign_run)
+
+    plan = stage_boot_guest_plan(
+        root_dir,
+        work_dir,
+        system="ios",
+        fwprep_path=work_dir / "bin" / "fwprep",
+        app_path=str(ipa),
+        app_groups=["group.com.example.shared"],
+        gps_lat="35.6812",
+        gps_lon="139.7671",
+        clipboard_text="idroid-e2e-ok",
+        compile_helper=False,
+    )
+    assert not (idroid_var / "boot-ready").exists(), "Stale boot-ready must be cleared"
+    assert not (idroid_var / "home-ready").exists(), "Stale home-ready must be cleared"
+    assert plan["bundle_id"] == "com.example.demo"
+    assert plan["staged_app_guest"] == "/private/var/idroid/staged/DemoApp.app"
+    assert len(sign_invocations) == 2  # DemoWidget.appex first, then DemoApp.app
+    assert sign_invocations[0][0][-1].endswith("DemoWidget.appex")
+    assert sign_invocations[0][1]["application-identifier"] == "IDROIDAPPS.com.example.demo.widget"
+    assert sign_invocations[0][1]["com.apple.security.application-groups"] == ["group.com.example.shared"]
+    assert sign_invocations[1][0][-1].endswith("DemoApp.app")
+    assert sign_invocations[1][1]["application-identifier"] == "IDROIDAPPS.com.example.demo"
+
+    # 2. watchOS cleanly skips an iOS-only .ipa bundle without crashing
+    watch_root = tmp_path / "watch_root"
+    watch_plan = stage_boot_guest_plan(
+        watch_root,
+        work_dir,
+        system="watchos",
+        fwprep_path=work_dir / "bin" / "fwprep",
+        app_path=str(ipa),
+        compile_helper=False,
+    )
+    assert watch_plan["skipped_watchos_ios_app"] is True
+    assert watch_plan["staged_app_host"] == ""
+
+    # 3. _compile_and_install_guest_boot_helper compiles with -nostdinc, merges entitlements, runs fwprep job
+    helper_cmds: list[list[str]] = []
+    merged_ent: dict[str, Any] = {}
+    upstream_ent = work_dir / "iDroid-src" / "guest" / "installer" / "entitlements.plist"
+    upstream_ent.parent.mkdir(parents=True, exist_ok=True)
+    upstream_ent.write_bytes(plistlib.dumps({"com.apple.upstream.custom": True}))
+
+    def fake_helper_run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        helper_cmds.append(list(cmd))
+        if cmd[0] == "/usr/bin/clang-20":
+            obj_path = Path(cmd[cmd.index("-o") + 1])
+            obj_path.write_bytes(b"\xcf\xfa\xed\xfeOBJ")
+        elif cmd[0] == "/usr/bin/ld64.lld-20":
+            out_path = Path(cmd[cmd.index("-o") + 1])
+            out_path.write_bytes(_make_macho_with_entitlements())
+        elif cmd[0] == str(fake_rcodesign):
+            ent_file = Path(cmd[cmd.index("--entitlements-xml-path") + 1])
+            merged_ent.update(plistlib.loads(ent_file.read_bytes()))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(
+        "src.runtime_testing._ensure_clang_and_lld",
+        lambda: ("/usr/bin/clang-20", "/usr/bin/ld64.lld-20"),
+    )
+    monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_helper_run)
+
+    installed = _compile_and_install_guest_boot_helper(
+        root_dir,
+        work_dir,
+        system="ios",
+        fwprep_path=fake_fwprep,
+    )
+    assert installed == root_dir / "usr" / "libexec" / "idroid-installd"
+    assert installed.is_file()
+    assert "-nostdinc" in helper_cmds[0] and "-c" in helper_cmds[0]
+    assert helper_cmds[1][0] == "/usr/bin/ld64.lld-20"
+    assert "-lSystem.B" in helper_cmds[1] and "-lobjc.A" in helper_cmds[1]
+    assert merged_ent["com.apple.upstream.custom"] is True
+    assert merged_ent["com.apple.locationd.simulation"] is True
+    assert merged_ent["com.apple.locationd.authorizeapplications"] is True
+    assert merged_ent["com.apple.frontboard.launchapplications"] is True
+    assert helper_cmds[-1] == [str(fake_fwprep), "job", "-root", str(root_dir)]
+
+
+def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Verify src/guest_boot_helper.c has zero #include directives (compiles cleanly with -nostdinc)
+    helper_src = (REPO_ROOT / "src" / "guest_boot_helper.c").read_text(encoding="utf-8")
+    assert "#include" not in helper_src
+    for token in (
+        "LSApplicationWorkspace",
+        "MCMAppBundleContainer",
+        "MCMAppDataContainer",
+        "container_set_code_signing_info_for_identifier",
+        "_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:",
+        "CLSimulationManager",
+        "openApplicationWithBundleID:",
+        "/private/var/idroid/home-ready",
+        "/private/var/idroid/boot-ready",
+    ):
+        assert token in helper_src
+
+    # 2. Verify build_idroid_binaries persists tools/panel.py, scripts/sym.sh, guest/installer/entitlements.plist
+    work_dir = tmp_path / "work"
+    cache_dir = tmp_path / "cache"
+    idroid_src = work_dir / "iDroid-src"
+    for rel, content in (
+        ("tools/panel.py", "#!/usr/bin/env python3\n"),
+        ("scripts/sym.sh", "#!/usr/bin/env bash\n"),
+        ("guest/installer/entitlements.plist", "<plist><dict/></plist>\n"),
+    ):
+        p = idroid_src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    def fake_build_sh(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("ikernel", "fwprep"):
+            f = out_dir / name
+            f.write_bytes(b"\x7fELF")
+            try:
+                os.chmod(f, 0o755)
+            except OSError:
+                pass
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(stage_rootfs.subprocess, "run", fake_build_sh)
+    ik, fw = stage_rootfs.build_idroid_binaries(
+        work_dir, cache_ikernel=True, ikernel_cache_dir=cache_dir, require_panel=True
+    )
+    assert ik == cache_dir / "ikernel"
+    assert fw == cache_dir / "fwprep"
+    assert (cache_dir / "tools" / "panel.py").is_file()
+    assert (cache_dir / "scripts" / "sym.sh").is_file()
+    assert (cache_dir / "guest" / "installer" / "entitlements.plist").is_file()
+
+    # 3. resolve_or_build_idroid hits 0s cache when tools/panel.py is present,
+    #    and falls through to build_idroid_binaries(require_panel=True) if tools/panel.py is missing!
+    called_build: list[bool] = []
+    monkeypatch.setattr(
+        "src.runtime_testing.build_idroid_binaries",
+        lambda *a, **kw: (called_build.append(bool(kw.get("require_panel"))), (ik, fw))[1],
+    )
+    assert resolve_or_build_idroid(work_dir, cache_ikernel=True, ikernel_cache_dir=str(cache_dir)) == (ik, fw)
+    assert called_build == []
+
+    (cache_dir / "tools" / "panel.py").unlink()
+    resolve_or_build_idroid(work_dir, cache_ikernel=True, ikernel_cache_dir=str(cache_dir))
+    assert called_build == [True]

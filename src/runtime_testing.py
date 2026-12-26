@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from src.ipa_audit_and_upload import symbolicate_crash_log
+from src.package_ipa import ensure_rcodesign, parse_macho_bytes
 from src.preflight import (
     enforce_apple_license,
     get_bool_input,
@@ -45,10 +47,12 @@ from src.range_zip64 import (
 )
 from src.stage_rootfs import (
     IDROID_COMMIT,
+    REPO_ROOT,
     build_idroid_binaries,
     collect_proxy_env,
     parse_headers_input,
     prune_headless_launchd_plist,
+    resolve_ikernel_cache_dir,
     sync_host_certificates_and_network,
     unpack_macos_rootfs,
 )
@@ -57,18 +61,50 @@ SUPPORTED_TEST_BINARY_SYSTEMS = ("macos", "ios")
 SUPPORTED_BOOT_SYSTEMS = ("ios", "ipados", "watchos", "tvos", "macos")
 ALLOWED_DYNAMIC_ISLAND_MODES = ("auto", "always", "never")
 
+LEGACY_DEVICE_MODEL_ALIASES: dict[str, str] = {
+    "iPad13,18": "iPad14,1",
+}
+
+# Verified upstream tiann/iDroid@1a7bdada05131e92e64c99215f5cbeb6381c6528
+# (Device.java + tools/fwprep/install.go) Apple CDN URLs, members, and logical display metrics.
 SYSTEM_PROFILES: dict[str, dict[str, Any]] = {
     "ios": {
         "default_device_model": "iPhone14,7",
         "os_label": "iOS",
         "approx_image_gb": 7.5,
+        "default_ipsw_url": (
+            "https://updates.cdn-apple.com/2026FallFCS/"
+            "c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
+            "iPhone14,7_27.2.1_24B156_Restore.ipsw"
+        ),
+        "default_ipsw_members": (
+            "Firmware/all_flash/DeviceTree.d27ap.im4p",
+            "141-08824-252.dmg",
+            "141-09773-235.dmg.aea",
+            "141-10327-223.dmg.aea",
+        ),
+        "logical_size": (390, 844),
+        "scale": 3,
         "ipsw_catalog_url": "https://api.ipsw.me/v4/device/{model}?type=ipsw",
         "headless_prune_windowserver": False,
     },
     "ipados": {
-        "default_device_model": "iPad13,18",
+        "default_device_model": "iPad14,1",
         "os_label": "iPadOS",
         "approx_image_gb": 8.0,
+        "default_ipsw_url": (
+            "https://updates.cdn-apple.com/2026FallFCS/"
+            "3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
+            "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw"
+        ),
+        "default_ipsw_members": (
+            "Firmware/all_flash/DeviceTree.j310ap.im4p",
+            "141-08824-252.dmg",
+            "141-09336-234.dmg.aea",
+            "141-10472-224.dmg.aea",
+        ),
+        "logical_size": (744, 1133),
+        "scale": 2,
         "ipsw_catalog_url": "https://api.ipsw.me/v4/device/{model}?type=ipsw",
         "headless_prune_windowserver": False,
     },
@@ -76,6 +112,17 @@ SYSTEM_PROFILES: dict[str, dict[str, Any]] = {
         "default_device_model": "Watch7,1",
         "os_label": "watchOS",
         "approx_image_gb": 5.0,
+        "default_ipsw_url": (
+            "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/"
+            "8300757E-0764-4393-ACB8-F3B486BF7D19/"
+            "Watch7,1_27.2_24S118_Restore.ipsw"
+        ),
+        "default_ipsw_members": (
+            "Firmware/all_flash/DeviceTree.n207sap.im4p",
+            "141-08453-168.dmg.aea",
+        ),
+        "logical_size": (176, 215),
+        "scale": 2,
         "ipsw_catalog_url": "https://api.ipsw.me/v4/device/{model}?type=ipsw",
         "headless_prune_windowserver": False,
     },
@@ -83,6 +130,16 @@ SYSTEM_PROFILES: dict[str, dict[str, Any]] = {
         "default_device_model": "AppleTV14,1",
         "os_label": "tvOS",
         "approx_image_gb": 5.5,
+        "default_ipsw_url": (
+            "https://updates.cdn-apple.com/2026FallFCS/"
+            "a93d10cd-4d00-446a-9de2-b795e2d4c68e/"
+            "com_apple_MobileAsset_SoftwareUpdate/"
+            "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea"
+        ),
+        "is_ota_aea": True,
+        "ota_filename": "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
+        "logical_size": (1920, 1080),
+        "scale": 2,
         "ipsw_catalog_url": "https://api.ipsw.me/v4/device/{model}?type=ipsw",
         "headless_prune_windowserver": False,
     },
@@ -92,6 +149,8 @@ SYSTEM_PROFILES: dict[str, dict[str, Any]] = {
         "approx_image_gb": 13.5,
         "default_ipsw_url": DEFAULT_MACOS_IPSW_URL,
         "default_ipsw_members": DEFAULT_MACOS_IPSW_MEMBERS,
+        "logical_size": (1920, 1080),
+        "scale": 1,
         "ipsw_catalog_url": "https://api.ipsw.me/v4/device/{model}?type=ipsw",
         "headless_prune_windowserver": True,
     },
@@ -134,6 +193,79 @@ GPU_RECORD_SCOPE_NOTE = (
     "Linux ARM64 cloud runners (hardware GPU Metal shaders are stubbed)."
 )
 
+_LIBSYSTEM_TBD = """\
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios, arm64-tvos, arm64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1351.0.0
+compatibility-version: 1.0.0
+exports:
+  - targets: [ arm64-ios, arm64-tvos, arm64-macos ]
+    symbols:
+      - _access
+      - _bzero
+      - _chmod
+      - _dlopen
+      - _dlsym
+      - _exit
+      - _fclose
+      - _fgets
+      - _fopen
+      - _fwrite
+      - _getenv
+      - _memcpy
+      - _memmove
+      - _memset
+      - _mkdir
+      - _rename
+      - _sleep
+      - _snprintf
+      - _strchr
+      - _strcmp
+      - _strlen
+      - _strncmp
+      - _strtod
+      - _usleep
+      - ___stack_chk_fail
+      - ___stack_chk_guard
+...
+"""
+
+_LIBOBJC_TBD = """\
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios, arm64-tvos, arm64-macos ]
+install-name: '/usr/lib/libobjc.A.dylib'
+current-version: 228.0.0
+compatibility-version: 1.0.0
+exports:
+  - targets: [ arm64-ios, arm64-tvos, arm64-macos ]
+    symbols:
+      - _objc_autoreleasePoolPop
+      - _objc_autoreleasePoolPush
+      - _objc_getClass
+      - _objc_msgSend
+      - _sel_registerName
+...
+"""
+
+_DEFAULT_INSTALLER_ENTITLEMENTS: dict[str, Any] = {
+    "platform-application": True,
+    "com.apple.private.security.container-manager": True,
+    "com.apple.private.security.no-container": True,
+    "com.apple.private.security.storage.AppBundles": True,
+    "com.apple.private.security.storage.AppDataContainers": True,
+    "com.apple.private.coreservices.canmaplsdatabase": True,
+    "com.apple.backboardd.launchapplications": True,
+}
+
+_EXTRA_HELPER_ENTITLEMENTS: dict[str, Any] = {
+    "com.apple.locationd.simulation": True,
+    "com.apple.locationd.authorizeapplications": True,
+    "com.apple.frontboard.launchapplications": True,
+}
+
 
 @dataclass(frozen=True)
 class RuntimeEnvironment:
@@ -159,6 +291,10 @@ class UiAction:
     line_number: int
 
 
+def _is_posix_host() -> bool:
+    return os.name == "posix"
+
+
 def get_system_profile(system: str, device_model: str = "") -> tuple[str, str, dict[str, Any]]:
     """Validate target Apple OS system and resolve effective device model."""
     sys_key = system.strip().lower()
@@ -167,7 +303,8 @@ def get_system_profile(system: str, device_model: str = "") -> tuple[str, str, d
             f"Unsupported system '{system}'. Allowed: {', '.join(SUPPORTED_BOOT_SYSTEMS)}."
         )
     profile = SYSTEM_PROFILES[sys_key]
-    model = device_model.strip() or str(profile["default_device_model"])
+    raw_model = device_model.strip() or str(profile["default_device_model"])
+    model = LEGACY_DEVICE_MODEL_ALIASES.get(raw_model, raw_model)
     return sys_key, model, profile
 
 
@@ -218,7 +355,7 @@ def resolve_ipsw_url(
     *,
     explicit_ipsw_url: str = "",
 ) -> str:
-    """Resolve an official Apple CDN Restore IPSW URL for the requested system/device."""
+    """Resolve an official Apple CDN Restore IPSW/OTA URL for the requested system/device."""
     if explicit_ipsw_url.strip():
         return explicit_ipsw_url.strip()
 
@@ -268,11 +405,42 @@ def resolve_ipsw_url(
     return url
 
 
-def _default_ikernel_cache_dir() -> Path | None:
-    tool_cache = os.environ.get("RUNNER_TOOL_CACHE", "").strip()
-    if not tool_cache:
-        return None
-    return Path(tool_cache) / "idroid" / IDROID_COMMIT / "aarch64"
+def _resolve_panel_script(work_dir: Path, ikernel_path: Path | None = None) -> Path | None:
+    """Probe upstream iDroid tools/panel.py (work_dir, scripts fallback, cached bin dir)."""
+    candidates = [
+        work_dir / "iDroid-src" / "tools" / "panel.py",
+        work_dir / "iDroid-src" / "scripts" / "panel.py",
+    ]
+    if ikernel_path is not None:
+        candidates.append(ikernel_path.parent / "tools" / "panel.py")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_sym_script(work_dir: Path, ikernel_path: Path | None = None) -> Path | None:
+    """Probe upstream iDroid scripts/sym.sh in work_dir or cached ikernel directory."""
+    candidates = [work_dir / "iDroid-src" / "scripts" / "sym.sh"]
+    if ikernel_path is not None:
+        candidates.append(ikernel_path.parent / "scripts" / "sym.sh")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_installer_entitlements(
+    work_dir: Path, ikernel_path: Path | None = None
+) -> Path | None:
+    """Probe upstream iDroid guest/installer/entitlements.plist in work_dir or cache dir."""
+    candidates = [work_dir / "iDroid-src" / "guest" / "installer" / "entitlements.plist"]
+    if ikernel_path is not None:
+        candidates.append(ikernel_path.parent / "guest" / "installer" / "entitlements.plist")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def resolve_or_build_idroid(
@@ -281,34 +449,25 @@ def resolve_or_build_idroid(
     cache_ikernel: bool = True,
     ikernel_cache_dir: str = "",
 ) -> tuple[Path, Path]:
-    """Reuse cached GPL-3.0 ikernel/fwprep binaries when present, else build natively."""
-    cache_dir: Path | None = None
-    if ikernel_cache_dir.strip():
-        cache_dir = Path(ikernel_cache_dir.strip()).resolve()
-    elif cache_ikernel:
-        cache_dir = _default_ikernel_cache_dir()
-
+    """Reuse cached GPL-3.0 ikernel/fwprep/tools/panel.py when complete, else build natively."""
+    cache_dir = resolve_ikernel_cache_dir(ikernel_cache_dir, cache_ikernel=cache_ikernel)
     if cache_dir is not None:
         cached_ikernel = cache_dir / "ikernel"
         cached_fwprep = cache_dir / "fwprep"
-        if cached_ikernel.is_file() and cached_fwprep.is_file():
+        cached_panel = cache_dir / "tools" / "panel.py"
+        if cached_ikernel.is_file() and cached_fwprep.is_file() and cached_panel.is_file():
             print(
-                f"[runtime_testing] Reusing cached GPL-3.0 iDroid binaries from {cache_dir}",
+                f"[runtime_testing] Reusing cached GPL-3.0 iDroid binaries & panel.py from {cache_dir}",
                 flush=True,
             )
             return cached_ikernel, cached_fwprep
 
-    ikernel_path, fwprep_path = build_idroid_binaries(work_dir)
-
-    if cache_ikernel and cache_dir is not None:
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ikernel_path, cache_dir / "ikernel")
-            shutil.copy2(fwprep_path, cache_dir / "fwprep")
-        except OSError:
-            pass
-
-    return ikernel_path, fwprep_path
+    return build_idroid_binaries(
+        work_dir,
+        cache_ikernel=cache_ikernel,
+        ikernel_cache_dir=ikernel_cache_dir,
+        require_panel=True,
+    )
 
 
 def restore_rootfs_cache(
@@ -434,16 +593,96 @@ def upload_rootfs_cache(
                 pass
 
 
-def _resolve_panel_script(work_dir: Path) -> Path | None:
-    """Probe upstream iDroid tools/panel.py first, falling back to scripts/panel.py."""
-    for rel in (
-        Path("iDroid-src") / "tools" / "panel.py",
-        Path("iDroid-src") / "scripts" / "panel.py",
+def _is_linux_mountpoint(target: Path, *, mountinfo_text: str | None = None) -> bool:
+    if mountinfo_text is None:
+        if not _is_posix_host():
+            return False
+        mi = Path("/proc/self/mountinfo")
+        if not mi.is_file():
+            return False
+        mountinfo_text = mi.read_text(encoding="utf-8", errors="ignore")
+
+    target_str = str(target)
+    try:
+        resolved_str = str(target.resolve())
+    except OSError:
+        resolved_str = target_str
+
+    for line in mountinfo_text.splitlines():
+        fields = line.split(" ")
+        if len(fields) >= 5:
+            mp = fields[4].replace("\\040", " ")
+            if mp == resolved_str or mp == target_str:
+                return True
+    return False
+
+
+def _unmount_if_mounted(target: Path) -> bool:
+    if not _is_linux_mountpoint(target):
+        return True
+    for cmd in (
+        ["umount", str(target)],
+        ["sudo", "-n", "umount", str(target)],
+        ["umount", "-l", str(target)],
+        ["sudo", "-n", "umount", "-l", str(target)],
     ):
-        candidate = work_dir / rel
-        if candidate.is_file():
-            return candidate
-    return None
+        if not shutil.which(cmd[0]):
+            continue
+        res = subprocess.run(cmd, check=False, capture_output=True, text=True)
+        if res.returncode == 0 and not _is_linux_mountpoint(target):
+            return True
+    return not _is_linux_mountpoint(target)
+
+
+def _prepare_root_dir_for_device(root_dir: Path, target_model: str) -> bool:
+    """Wipe mismatched/unmarked root_dir safely after unmounting any workspace bind mount.
+
+    Returns True if an existing incompatible root_dir was removed.
+    """
+    if not root_dir.exists():
+        return False
+
+    marker = root_dir / ".idroid-device"
+    existing_device = (
+        marker.read_text(encoding="utf-8", errors="ignore").strip() if marker.is_file() else ""
+    )
+    if existing_device == target_model:
+        return False
+
+    ws_mount = root_dir / "work" / "workspace"
+    if ws_mount.exists() and not _unmount_if_mounted(ws_mount):
+        raise RuntimeError(
+            f"Refusing to remove mismatched rootfs '{root_dir}' (existing='{existing_device or 'unknown'}', "
+            f"target='{target_model}'): bind mount '{ws_mount}' is still mounted."
+        )
+
+    print(
+        f"[runtime_testing] Switching rootfs device ({existing_device or 'unmarked'} -> {target_model}); "
+        f"reclaiming {root_dir}",
+        flush=True,
+    )
+    shutil.rmtree(root_dir)
+    return True
+
+
+def _download_ota_aea_file(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "xcode-linux-arm-action/1.0"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp, open(part, "wb") as out_fh:
+            shutil.copyfileobj(resp, out_fh, length=1 << 20)
+        os.replace(part, dest)
+        return dest
+    except Exception:
+        if part.exists():
+            try:
+                part.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def stage_runtime_rootfs(
@@ -457,8 +696,9 @@ def stage_runtime_rootfs(
     rootfs_cache_read_url: str = "",
     rootfs_cache_write_url: str = "",
     rootfs_cache_headers: str = "",
+    prune_windowserver: bool = True,
 ) -> RuntimeEnvironment:
-    """Stage minimal Apple runtime rootfs via HTTP Range IPSW (NO Xcode archive needed)."""
+    """Stage minimal Apple runtime rootfs via HTTP Range IPSW or OTA .aea (NO Xcode needed)."""
     sys_key, model, profile = get_system_profile(system, device_model)
     wd = Path(work_dir).resolve()
     wd.mkdir(parents=True, exist_ok=True)
@@ -471,6 +711,8 @@ def stage_runtime_rootfs(
     )
 
     root_dir = wd / "root"
+    _prepare_root_dir_for_device(root_dir, model)
+
     cache_headers = (
         parse_headers_input(rootfs_cache_headers) if rootfs_cache_headers.strip() else {}
     )
@@ -484,9 +726,11 @@ def stage_runtime_rootfs(
                 headers=cache_headers,
                 work_dir=wd,
             )
+            if restored:
+                (root_dir / ".idroid-device").write_text(f"{model}\n", encoding="utf-8")
         except Exception as exc:
             print(
-                f"[runtime_testing] Rootfs cache restore missed/failed ({exc}); falling back to Range IPSW",
+                f"[runtime_testing] Rootfs cache restore missed/failed ({exc}); falling back to Apple CDN",
                 flush=True,
             )
             restored = False
@@ -495,20 +739,38 @@ def stage_runtime_rootfs(
         resolved_url = resolve_ipsw_url(sys_key, model, explicit_ipsw_url=ipsw_url)
         fw_dir = wd / "firmware"
         fw_dir.mkdir(parents=True, exist_ok=True)
-        remote = RemoteZip64(resolved_url)
-        entries = remote.list_entries()
-        requested = (
-            profile.get("default_ipsw_members")
-            if sys_key == "macos" and not ipsw_url.strip() and model == DEFAULT_MACOS_DEVICE
-            else None
+
+        url_path = urllib.parse.urlparse(resolved_url).path
+        is_aea = url_path.lower().endswith(".aea") or (
+            bool(profile.get("is_ota_aea")) and not ipsw_url.strip()
         )
-        members = select_ipsw_members(entries, requested=requested)
-        print(
-            f"[runtime_testing] Staging {profile['os_label']} ({model}, ~{profile['approx_image_gb']} GB profile): "
-            f"selected {len(members)} IPSW members via HTTP Range",
-            flush=True,
-        )
-        remote.extract_members(members, fw_dir, flatten=True, verify_crc=True)
+        if is_aea:
+            ota_name = (
+                str(profile.get("ota_filename"))
+                if (not ipsw_url.strip() and profile.get("ota_filename"))
+                else (Path(url_path).name or "firmware.aea")
+            )
+            print(
+                f"[runtime_testing] Staging {profile['os_label']} ({model}) OTA .aea directly: {ota_name}",
+                flush=True,
+            )
+            _download_ota_aea_file(resolved_url, fw_dir / ota_name)
+        else:
+            remote = RemoteZip64(resolved_url)
+            entries = remote.list_entries()
+            requested = (
+                profile.get("default_ipsw_members")
+                if not ipsw_url.strip() and model == profile["default_device_model"]
+                else None
+            )
+            members = select_ipsw_members(entries, requested=requested)
+            print(
+                f"[runtime_testing] Staging {profile['os_label']} ({model}, ~{profile['approx_image_gb']} GB profile): "
+                f"selected {len(members)} IPSW members via HTTP Range",
+                flush=True,
+            )
+            remote.extract_members(members, fw_dir, flatten=True, verify_crc=True)
+
         unpack_macos_rootfs(fwprep_path, ikernel_path, fw_dir, root_dir, device=model)
         if fw_dir.exists():
             shutil.rmtree(fw_dir, ignore_errors=True)
@@ -522,11 +784,11 @@ def stage_runtime_rootfs(
             )
 
     proxy_env = sync_host_certificates_and_network(root_dir)
-    if profile.get("headless_prune_windowserver"):
+    if prune_windowserver and profile.get("headless_prune_windowserver"):
         prune_headless_launchd_plist(root_dir)
 
-    panel_candidate = _resolve_panel_script(wd)
-    sym_candidate = wd / "iDroid-src" / "scripts" / "sym.sh"
+    panel_candidate = _resolve_panel_script(wd, ikernel_path)
+    sym_candidate = _resolve_sym_script(wd, ikernel_path)
 
     return RuntimeEnvironment(
         work_dir=wd,
@@ -536,7 +798,7 @@ def stage_runtime_rootfs(
         system=sys_key,
         device_model=model,
         panel_script=panel_candidate,
-        sym_script=sym_candidate if sym_candidate.is_file() else None,
+        sym_script=sym_candidate,
         proxy_env=proxy_env,
     )
 
@@ -580,7 +842,7 @@ def build_test_binary_command(
 def _kill_proc_group(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
-    if os.name == "posix":
+    if _is_posix_host():
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         except OSError:
@@ -621,6 +883,22 @@ def _collect_guest_crash_logs(root_dir: Path) -> str:
                 except OSError:
                     continue
     return "\n\n".join(chunks)
+
+
+def _ad_hoc_sign_if_unsigned_macho(target_bin: Path, work_dir: Path) -> bool:
+    """Ad-hoc sign an unsigned Mach-O binary via rcodesign on POSIX hosts."""
+    if not _is_posix_host() or not target_bin.is_file():
+        return False
+    try:
+        info = parse_macho_bytes(target_bin.read_bytes())
+    except ValueError:
+        return False
+    if info.has_code_signature:
+        return False
+    rcodesign_bin = ensure_rcodesign(work_dir)
+    print(f"[runtime_testing] Ad-hoc signing unsigned Mach-O via rcodesign: {target_bin.name}", flush=True)
+    subprocess.run([str(rcodesign_bin), "sign", str(target_bin)], check=True)
+    return True
 
 
 def run_test_binary(
@@ -664,6 +942,7 @@ def run_test_binary(
         rootfs_cache_read_url=rootfs_cache_read_url,
         rootfs_cache_write_url=rootfs_cache_write_url,
         rootfs_cache_headers=rootfs_cache_headers,
+        prune_windowserver=True,
     )
 
     guest_bin_host = env.root_dir / "private" / "tmp" / "test-bin"
@@ -673,6 +952,8 @@ def run_test_binary(
         os.chmod(guest_bin_host, 0o755)
     except OSError:
         pass
+
+    _ad_hoc_sign_if_unsigned_macho(guest_bin_host, env.work_dir)
 
     log_path = env.work_dir / "test-binary.log"
     cmd = build_test_binary_command(
@@ -692,12 +973,12 @@ def run_test_binary(
         "text": True,
         "bufsize": 1,
     }
-    if os.name == "posix":
+    if _is_posix_host():
         popen_kwargs["start_new_session"] = True
 
     output_lines: list[str] = []
     proc = subprocess.Popen(cmd, **popen_kwargs)
-    pgid = os.getpgid(proc.pid) if os.name == "posix" else proc.pid
+    pgid = os.getpgid(proc.pid) if _is_posix_host() else proc.pid
     register_guest_process(pid=proc.pid, pgid=pgid, work_dir=env.work_dir)
 
     def _reader() -> None:
@@ -746,7 +1027,7 @@ def run_test_binary(
 
 
 def parse_ui_script(script: str) -> list[UiAction]:
-    """Parse multiline declarative ui-script commands for iDroid panel.py."""
+    """Parse multiline declarative ui-script commands for upstream iDroid tools/panel.py."""
     actions: list[UiAction] = []
     for line_no, raw_line in enumerate(script.splitlines(), start=1):
         stripped = raw_line.strip()
@@ -766,13 +1047,13 @@ def parse_ui_script(script: str) -> list[UiAction]:
         elif cmd == "swipe":
             if len(args) not in (4, 5):
                 raise ValueError(
-                    f"ui-script line {line_no}: 'swipe' requires 4 or 5 args (X1 Y1 X2 Y2 [MS])"
+                    f"ui-script line {line_no}: 'swipe' requires 4 or 5 args (X1 Y1 X2 Y2 [SEC_OR_MS])"
                 )
             for val in args:
                 float(val)
         elif cmd == "hold":
             if len(args) != 3:
-                raise ValueError(f"ui-script line {line_no}: 'hold' requires 3 args (X Y MS)")
+                raise ValueError(f"ui-script line {line_no}: 'hold' requires 3 args (X Y SEC_OR_MS)")
             for val in args:
                 float(val)
         elif cmd == "key":
@@ -861,45 +1142,83 @@ def build_boot_ikernel_command(
     return cmd
 
 
-def build_install_app_command(
-    fwprep_path: Path,
-    root_dir: Path,
-    app_or_ipa_path: Path,
+def build_panel_env(
+    panel_port: int,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build subprocess environment passing IDROID_PANEL_PORT to upstream tools/panel.py."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["IDROID_PANEL_PORT"] = str(panel_port)
+    return env
+
+
+def _fmt_panel_float(val: float) -> str:
+    formatted = f"{val:.6f}".rstrip("0").rstrip(".")
+    return formatted if formatted and formatted != "-0" else "0"
+
+
+def _normalize_panel_coord(
+    x_raw: str,
+    y_raw: str,
     *,
-    app_groups: Sequence[str] = (),
-) -> list[str]:
-    """Construct fwprep/guest app install command supporting --app-group shared containers."""
-    cmd = [
-        str(fwprep_path),
-        "install-app",
-        "-root",
-        str(root_dir),
-        "-app",
-        str(app_or_ipa_path),
-    ]
-    for group in app_groups:
-        cleaned = group.strip()
-        if cleaned:
-            cmd.extend(["--app-group", cleaned])
-    return cmd
+    logical_size: tuple[int, int] = (390, 844),
+    scale: int = 3,
+) -> tuple[str, str]:
+    x = float(x_raw)
+    y = float(y_raw)
+    lw, lh = logical_size
+    if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+        nx, ny = x, y
+    elif 0.0 <= x <= lw and 0.0 <= y <= lh:
+        nx, ny = x / float(lw), y / float(lh)
+    else:
+        nx = x / float(lw * max(1, scale))
+        ny = y / float(lh * max(1, scale))
+    nx = max(0.0, min(1.0, nx))
+    ny = max(0.0, min(1.0, ny))
+    return _fmt_panel_float(nx), _fmt_panel_float(ny)
+
+
+def _normalize_panel_duration(raw: str) -> str:
+    val = float(raw)
+    if val > 20.0:
+        val = val / 1000.0
+    return _fmt_panel_float(val)
 
 
 def build_panel_command(
     panel_script: Path,
-    panel_port: int,
     action: UiAction,
     output_dir: Path,
     *,
     python_bin: str = sys.executable,
+    logical_size: tuple[int, int] = (390, 844),
+    scale: int = 3,
 ) -> list[str]:
-    """Build exact panel.py CLI command for a declarative UiAction."""
-    base = [python_bin, str(panel_script), "--port", str(panel_port)]
+    """Build exact upstream tools/panel.py CLI command (port passed via IDROID_PANEL_PORT env)."""
+    base = [python_bin, str(panel_script)]
     if action.kind == "tap":
-        return [*base, "tap", action.args[0], action.args[1]]
+        nx, ny = _normalize_panel_coord(
+            action.args[0], action.args[1], logical_size=logical_size, scale=scale
+        )
+        return [*base, "tap", nx, ny]
     if action.kind == "swipe":
-        return [*base, "swipe", *action.args]
+        nx1, ny1 = _normalize_panel_coord(
+            action.args[0], action.args[1], logical_size=logical_size, scale=scale
+        )
+        nx2, ny2 = _normalize_panel_coord(
+            action.args[2], action.args[3], logical_size=logical_size, scale=scale
+        )
+        cmd = [*base, "swipe", nx1, ny1, nx2, ny2]
+        if len(action.args) == 5:
+            cmd.append(_normalize_panel_duration(action.args[4]))
+        return cmd
     if action.kind == "hold":
-        return [*base, "hold", action.args[0], action.args[1], action.args[2]]
+        nx, ny = _normalize_panel_coord(
+            action.args[0], action.args[1], logical_size=logical_size, scale=scale
+        )
+        dur = _normalize_panel_duration(action.args[2])
+        return [*base, "hold", nx, ny, dur]
     if action.kind == "key":
         return [*base, "key", action.args[0]]
     if action.kind == "crown":
@@ -908,8 +1227,9 @@ def build_panel_command(
         out_file = output_dir / Path(action.args[0]).name
         return [*base, "shot", str(out_file)]
     if action.kind == "listen":
+        # Upstream tools/panel.py order: listen <output.wav> <seconds>
         out_file = output_dir / Path(action.args[1]).name
-        return [*base, "listen", action.args[0], str(out_file)]
+        return [*base, "listen", str(out_file), action.args[0]]
     raise ValueError(f"Action '{action.kind}' does not map to a panel.py command")
 
 
@@ -976,27 +1296,511 @@ def verify_wav_non_silent(
     return metrics
 
 
-def _detect_bundle_id(app_or_ipa: Path) -> str:
+def _read_app_info_plist(app_dir: Path) -> dict[str, Any]:
+    info_plist = app_dir / "Info.plist"
+    if not info_plist.is_file():
+        return {}
+    try:
+        parsed = plistlib.loads(info_plist.read_bytes())
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _is_ios_only_bundle_for_watchos(info: Mapping[str, Any]) -> bool:
+    if info.get("WKApplication") or info.get("WKWatchKitApp"):
+        return False
+    platform_name = str(info.get("DTPlatformName") or "").lower()
+    if "watchos" in platform_name:
+        return False
+    supported = info.get("CFBundleSupportedPlatforms")
+    if isinstance(supported, list) and any("watch" in str(p).lower() for p in supported):
+        return False
+    return True
+
+
+def _extract_app_bundle(app_or_ipa: Path, dest_parent: Path) -> Path:
+    """Extract Payload/<App>.app from .ipa/.tipa or copy an existing .app bundle into dest_parent."""
+    dest_parent.mkdir(parents=True, exist_ok=True)
     if app_or_ipa.is_dir():
-        info_plist = app_or_ipa / "Info.plist"
-        if info_plist.is_file():
-            data = plistlib.loads(info_plist.read_bytes())
-            return str(data.get("CFBundleIdentifier") or "").strip()
-        return ""
+        target = dest_parent / app_or_ipa.name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(app_or_ipa, target, symlinks=True)
+        return target
 
     if app_or_ipa.is_file() and app_or_ipa.suffix.lower() in (".ipa", ".tipa", ".zip"):
         with zipfile.ZipFile(app_or_ipa, "r") as zf:
-            for name in zf.namelist():
-                if name.startswith("Payload/") and name.endswith(".app/Info.plist") and name.count("/") == 2:
-                    data = plistlib.loads(zf.read(name))
-                    return str(data.get("CFBundleIdentifier") or "").strip()
-    return ""
+            app_prefixes = sorted(
+                {
+                    name[: name.index(".app/") + 5]
+                    for name in zf.namelist()
+                    if name.startswith("Payload/") and ".app/" in name
+                }
+            )
+            if not app_prefixes:
+                raise ValueError(f"Archive '{app_or_ipa}' does not contain Payload/<App>.app/")
+            prefix = app_prefixes[0]
+            app_name = prefix.split("/")[1]
+            target = dest_parent / app_name
+            if target.exists():
+                shutil.rmtree(target)
+            target.mkdir(parents=True, exist_ok=True)
+            target_root = target.resolve()
+
+            for member in zf.infolist():
+                if not member.filename.startswith(prefix):
+                    continue
+                rel = member.filename[len(prefix) :]
+                if not rel or rel.endswith("/"):
+                    continue
+                out_path = (target / rel).resolve()
+                if not str(out_path).startswith(str(target_root)):
+                    continue
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_fh, open(out_path, "wb") as dst_fh:
+                    shutil.copyfileobj(src_fh, dst_fh)
+                unix_mode = (member.external_attr >> 16) & 0o777
+                if unix_mode:
+                    try:
+                        os.chmod(out_path, unix_mode)
+                    except OSError:
+                        pass
+            return target
+
+    raise ValueError(f"Unsupported app-path (expected .ipa or .app): {app_or_ipa}")
+
+
+def _find_llvm_tool_descending(stem: str, versions: Sequence[str] = ("21", "20", "19", "18")) -> str | None:
+    for ver in versions:
+        found = shutil.which(f"{stem}-{ver}")
+        if found:
+            return found
+        if _is_posix_host():
+            candidate = Path(f"/usr/lib/llvm-{ver}/bin/{stem}")
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return shutil.which(stem)
+
+
+def _ensure_clang_and_lld() -> tuple[str, str]:
+    clang = _find_llvm_tool_descending("clang")
+    lld = _find_llvm_tool_descending("ld64.lld") or _find_llvm_tool_descending("lld")
+    if clang and lld:
+        return clang, lld
+
+    if _is_posix_host() and shutil.which("apt-get"):
+        prefix = [] if (hasattr(os, "geteuid") and os.geteuid() == 0) else (
+            ["sudo", "-n"] if shutil.which("sudo") else []
+        )
+        print("[boot-and-test] Installing clang & lld on Linux host for guest boot helper", flush=True)
+        subprocess.run([*prefix, "apt-get", "update", "-qq"], check=False)
+        subprocess.run(
+            [
+                *prefix,
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install",
+                "-y",
+                "-qq",
+                "--no-install-recommends",
+                "clang",
+                "lld",
+            ],
+            check=True,
+        )
+        clang = _find_llvm_tool_descending("clang")
+        lld = _find_llvm_tool_descending("ld64.lld") or _find_llvm_tool_descending("lld")
+
+    if not clang or not lld:
+        raise RuntimeError(
+            "Unable to locate clang and lld to compile src/guest_boot_helper.c for guest boot."
+        )
+    return clang, lld
+
+
+def _compile_and_install_guest_boot_helper(
+    root_dir: Path,
+    work_dir: Path,
+    *,
+    system: str,
+    fwprep_path: Path,
+    ikernel_path: Path | None = None,
+) -> Path:
+    """Cross-compile src/guest_boot_helper.c -> /usr/libexec/idroid-installd and register via fwprep job."""
+    helper_c = REPO_ROOT / "src" / "guest_boot_helper.c"
+    if not helper_c.is_file():
+        raise FileNotFoundError(f"Missing guest boot helper source: {helper_c}")
+
+    clang_bin, lld_bin = _ensure_clang_and_lld()
+    build_dir = Path(tempfile.mkdtemp(prefix="idroid-helper-"))
+    register_scrub_path(build_dir, work_dir=work_dir)
+    try:
+        stub_dir = build_dir / "sysroot"
+        usr_lib = stub_dir / "usr" / "lib"
+        usr_lib.mkdir(parents=True, exist_ok=True)
+        for base_dir in (stub_dir, usr_lib):
+            (base_dir / "libSystem.B.tbd").write_text(_LIBSYSTEM_TBD, encoding="utf-8")
+            (base_dir / "libobjc.A.tbd").write_text(_LIBOBJC_TBD, encoding="utf-8")
+
+        if system == "tvos":
+            target_triple = "arm64-apple-tvos16.0"
+            platform_args = ["-platform_version", "tvos", "16.0", "18.0"]
+        elif system == "macos":
+            target_triple = "arm64-apple-macos14.0"
+            platform_args = ["-platform_version", "macos", "14.0", "15.0"]
+        else:
+            target_triple = "arm64-apple-ios16.0"
+            platform_args = ["-platform_version", "ios", "16.0", "18.0"]
+
+        obj_file = build_dir / "guest_boot_helper.o"
+        out_bin = build_dir / "idroid-installd"
+
+        compile_cmd = [
+            clang_bin,
+            f"--target={target_triple}",
+            "-nostdinc",
+            "-fno-stack-protector",
+            "-O2",
+            "-c",
+            str(helper_c),
+            "-o",
+            str(obj_file),
+        ]
+        lld_prefix = (
+            [lld_bin]
+            if "ld64" in Path(lld_bin).name.lower()
+            else [lld_bin, "-flavor", "darwin"]
+        )
+        link_cmd = [
+            *lld_prefix,
+            "-dynamic",
+            "-arch",
+            "arm64",
+            *platform_args,
+            "-syslibroot",
+            str(stub_dir),
+            f"-L{stub_dir}",
+            "-lSystem.B",
+            "-lobjc.A",
+            "-o",
+            str(out_bin),
+            str(obj_file),
+        ]
+        print("[boot-and-test] Compiling zero-Xcode guest boot helper (idroid-installd)", flush=True)
+        subprocess.run(compile_cmd, check=True)
+        subprocess.run(link_cmd, check=True)
+
+        # Combine upstream guest/installer/entitlements.plist with GPS/launch entitlements.
+        ent_dict: dict[str, Any] = dict(_DEFAULT_INSTALLER_ENTITLEMENTS)
+        upstream_ent = _resolve_installer_entitlements(work_dir, ikernel_path)
+        if upstream_ent is not None:
+            try:
+                loaded = plistlib.loads(upstream_ent.read_bytes())
+                if isinstance(loaded, dict):
+                    ent_dict.update(loaded)
+            except Exception:
+                pass
+        ent_dict.update(_EXTRA_HELPER_ENTITLEMENTS)
+
+        ent_file = build_dir / "idroid-installd.entitlements.plist"
+        ent_file.write_bytes(plistlib.dumps(ent_dict, fmt=plistlib.FMT_XML))
+
+        rcodesign_bin = ensure_rcodesign(work_dir)
+        subprocess.run(
+            [
+                str(rcodesign_bin),
+                "sign",
+                "--entitlements-xml-path",
+                str(ent_file),
+                str(out_bin),
+            ],
+            check=True,
+        )
+
+        target_installd = root_dir / "usr" / "libexec" / "idroid-installd"
+        target_installd.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out_bin, target_installd)
+        try:
+            os.chmod(target_installd, 0o755)
+        except OSError:
+            pass
+
+        subprocess.run([str(fwprep_path), "job", "-root", str(root_dir)], check=True)
+        return target_installd
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+def _sign_staged_app_for_boot(
+    staged_app_dir: Path,
+    work_dir: Path,
+    *,
+    bundle_id: str,
+    app_groups: Sequence[str],
+) -> None:
+    """Ad-hoc sign unsigned Mach-Os or re-sign with App Groups entitlements on POSIX hosts."""
+    if not _is_posix_host():
+        return
+
+    info = _read_app_info_plist(staged_app_dir)
+    exec_name = str(info.get("CFBundleExecutable") or "").strip()
+    main_exec = staged_app_dir / exec_name if exec_name else None
+
+    needs_sign = bool(app_groups)
+    if not needs_sign and main_exec is not None and main_exec.is_file():
+        try:
+            needs_sign = not parse_macho_bytes(main_exec.read_bytes()).has_code_signature
+        except ValueError:
+            needs_sign = False
+
+    if not needs_sign:
+        return
+
+    rcodesign_bin = ensure_rcodesign(work_dir)
+    tmp_ent_dir = Path(tempfile.mkdtemp(prefix="idroid-app-ent-"))
+    register_scrub_path(tmp_ent_dir, work_dir=work_dir)
+    try:
+        # Sign PlugIns/*.appex first (bottom-up).
+        plugins_dir = staged_app_dir / "PlugIns"
+        if plugins_dir.is_dir():
+            for appex in sorted(plugins_dir.glob("*.appex")):
+                if not appex.is_dir():
+                    continue
+                ext_info = _read_app_info_plist(appex)
+                ext_bid = str(ext_info.get("CFBundleIdentifier") or f"{bundle_id}.{appex.stem}")
+                cmd = [str(rcodesign_bin), "sign"]
+                if app_groups:
+                    ext_ent = tmp_ent_dir / f"{appex.stem}.entitlements.plist"
+                    ext_ent.write_bytes(
+                        plistlib.dumps(
+                            {
+                                "application-identifier": f"IDROIDAPPS.{ext_bid}",
+                                "com.apple.security.application-groups": list(app_groups),
+                            },
+                            fmt=plistlib.FMT_XML,
+                        )
+                    )
+                    cmd.extend(["--entitlements-xml-path", str(ext_ent)])
+                cmd.append(str(appex))
+                subprocess.run(cmd, check=True)
+
+        main_cmd = [str(rcodesign_bin), "sign"]
+        if app_groups:
+            main_ent = tmp_ent_dir / "main.entitlements.plist"
+            main_ent.write_bytes(
+                plistlib.dumps(
+                    {
+                        "application-identifier": f"IDROIDAPPS.{bundle_id}",
+                        "com.apple.security.application-groups": list(app_groups),
+                    },
+                    fmt=plistlib.FMT_XML,
+                )
+            )
+            main_cmd.extend(["--entitlements-xml-path", str(main_ent)])
+        main_cmd.append(str(staged_app_dir))
+        subprocess.run(main_cmd, check=True)
+    finally:
+        shutil.rmtree(tmp_ent_dir, ignore_errors=True)
+
+
+def stage_boot_guest_plan(
+    root_dir: Path,
+    work_dir: Path,
+    *,
+    system: str,
+    fwprep_path: Path,
+    ikernel_path: Path | None = None,
+    app_path: str = "",
+    bundle_id: str = "",
+    app_groups: Sequence[str] = (),
+    gps_lat: str = "",
+    gps_lon: str = "",
+    clipboard_text: str = "",
+    compile_helper: bool | None = None,
+) -> dict[str, Any]:
+    """Stage app bundle, boot-plan.env, clipboard, and optional idroid-installd helper in root_dir."""
+    sys_key = system.strip().lower()
+    idroid_var_dir = root_dir / "private" / "var" / "idroid"
+    idroid_var_dir.mkdir(parents=True, exist_ok=True)
+
+    # Clear stale readiness markers from any previous boot in this rootfs.
+    for stale_name in ("boot-ready", "home-ready"):
+        stale = idroid_var_dir / stale_name
+        if stale.exists():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+    resolved_bundle_id = bundle_id.strip()
+    staged_app_host: Path | None = None
+    staged_app_guest = ""
+    app_name = ""
+    skipped_watchos_ios_app = False
+
+    if app_path.strip():
+        app_src = Path(app_path.strip()).resolve()
+        if not app_src.exists():
+            raise FileNotFoundError(f"app-path not found: {app_src}")
+
+        if sys_key == "macos":
+            staged_parent = root_dir / "Applications"
+            extracted = _extract_app_bundle(app_src, staged_parent)
+            staged_app_host = extracted
+            app_name = extracted.name
+            staged_app_guest = f"/Applications/{app_name}"
+        elif sys_key == "watchos":
+            probe_dir = Path(tempfile.mkdtemp(prefix="idroid-watch-probe-"))
+            try:
+                extracted = _extract_app_bundle(app_src, probe_dir)
+                info = _read_app_info_plist(extracted)
+                if _is_ios_only_bundle_for_watchos(info):
+                    print(
+                        f"[boot-and-test] Skipping iOS app bundle '{extracted.name}' on watchOS runtime.",
+                        flush=True,
+                    )
+                    skipped_watchos_ios_app = True
+                else:
+                    dest_dir = idroid_var_dir / "staged"
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    target = dest_dir / extracted.name
+                    if target.exists():
+                        shutil.rmtree(target)
+                    shutil.move(str(extracted), str(target))
+                    staged_app_host = target
+                    app_name = target.name
+                    staged_app_guest = f"/private/var/idroid/staged/{app_name}"
+            finally:
+                shutil.rmtree(probe_dir, ignore_errors=True)
+        else:
+            staged_parent = idroid_var_dir / "staged"
+            extracted = _extract_app_bundle(app_src, staged_parent)
+            staged_app_host = extracted
+            app_name = extracted.name
+            staged_app_guest = f"/private/var/idroid/staged/{app_name}"
+
+        if staged_app_host is not None:
+            info = _read_app_info_plist(staged_app_host)
+            if not resolved_bundle_id:
+                resolved_bundle_id = str(info.get("CFBundleIdentifier") or "").strip()
+            exec_name = str(info.get("CFBundleExecutable") or "").strip()
+            if exec_name and (staged_app_host / exec_name).is_file():
+                try:
+                    os.chmod(staged_app_host / exec_name, 0o755)
+                except OSError:
+                    pass
+            _sign_staged_app_for_boot(
+                staged_app_host,
+                work_dir,
+                bundle_id=resolved_bundle_id or staged_app_host.stem,
+                app_groups=app_groups,
+            )
+
+    clean_groups = [g.strip() for g in app_groups if g.strip()]
+    plan_lines = [
+        f"BUNDLE_ID={resolved_bundle_id}",
+        f"STAGED_APP={staged_app_guest}",
+        f"APP_NAME={app_name}",
+        f"APP_GROUPS={','.join(clean_groups)}",
+        f"GPS_LAT={gps_lat.strip()}",
+        f"GPS_LON={gps_lon.strip()}",
+        f"CLIPBOARD_TEXT={clipboard_text.replace(chr(10), ' ').replace(chr(13), ' ')}",
+    ]
+    boot_plan_path = idroid_var_dir / "boot-plan.env"
+    boot_plan_path.write_text("\n".join(plan_lines) + "\n", encoding="utf-8", newline="\n")
+
+    clipboard_path: Path | None = None
+    if clipboard_text:
+        clipboard_path = (
+            root_dir / "private" / "var" / "mobile" / "Library" / "Caches" / "idroid-clipboard.txt"
+        )
+        clipboard_path.parent.mkdir(parents=True, exist_ok=True)
+        clipboard_path.write_text(clipboard_text, encoding="utf-8")
+
+    extra_env: dict[str, str] = {}
+    if clipboard_text:
+        extra_env["IDROID_CLIPBOARD_TEXT"] = clipboard_text
+    if gps_lat.strip():
+        extra_env["IDROID_GPS_LAT"] = gps_lat.strip()
+    if gps_lon.strip():
+        extra_env["IDROID_GPS_LON"] = gps_lon.strip()
+
+    should_compile = (
+        compile_helper
+        if compile_helper is not None
+        else (
+            _is_posix_host()
+            and sys_key in ("ios", "ipados", "tvos")
+            and (root_dir / "System" / "Library" / "xpc" / "launchd.plist").is_file()
+        )
+    )
+
+    helper_installed = False
+    if should_compile:
+        _compile_and_install_guest_boot_helper(
+            root_dir,
+            work_dir,
+            system=sys_key,
+            fwprep_path=fwprep_path,
+            ikernel_path=ikernel_path,
+        )
+        helper_installed = True
+
+    return {
+        "bundle_id": resolved_bundle_id,
+        "staged_app_host": str(staged_app_host) if staged_app_host else "",
+        "staged_app_guest": staged_app_guest,
+        "app_name": app_name,
+        "app_groups": clean_groups,
+        "boot_plan_path": str(boot_plan_path),
+        "clipboard_path": str(clipboard_path) if clipboard_path else "",
+        "extra_env": extra_env,
+        "helper_installed": helper_installed,
+        "skipped_watchos_ios_app": skipped_watchos_ios_app,
+    }
 
 
 def _allocate_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _wait_for_panel_port(port: int, proc: subprocess.Popen, timeout: float) -> None:
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            raise RuntimeError(
+                f"ikernel guest exited prematurely (code {rc}) before panel port {port} became ready."
+            )
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return
+        except OSError:
+            time.sleep(0.5)
+    raise TimeoutError(f"Timed out waiting for iDroid panel server on 127.0.0.1:{port}")
+
+
+def _wait_for_boot_ready(root_dir: Path, proc: subprocess.Popen, timeout: float) -> bool:
+    ready_file = root_dir / "private" / "var" / "idroid" / "boot-ready"
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        if ready_file.is_file():
+            return True
+        rc = proc.poll()
+        if rc is not None:
+            raise RuntimeError(
+                f"ikernel guest exited prematurely (code {rc}) before guest boot-ready signal."
+            )
+        time.sleep(0.5)
+    print(
+        f"[boot-and-test] Warning: timed out waiting for {ready_file}; continuing with ui-script.",
+        flush=True,
+    )
+    return False
 
 
 def run_boot_and_test(
@@ -1027,16 +1831,19 @@ def run_boot_and_test(
     summary_path: str | Path | None = None,
     staged_env: RuntimeEnvironment | None = None,
 ) -> dict[str, Any]:
-    """Boot headless Apple OS in iDroid, install/launch app, execute UI script, check audio & crashes."""
-    sys_key, model, _ = get_system_profile(system, device_model)
+    """Boot headless Apple OS in iDroid, stage guest plan, execute UI script, check audio & crashes."""
+    sys_key, model, profile = get_system_profile(system, device_model)
     should_enable_dynamic_island(dynamic_island, model)
     actions = parse_ui_script(ui_script) if ui_script.strip() else []
     parsed_groups = parse_app_groups_input(app_groups) if app_groups.strip() else []
+    logical_size: tuple[int, int] = tuple(profile.get("logical_size", (390, 844)))
+    scale = int(profile.get("scale", 3))
 
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     os_log_path = out_dir / "os_log.txt"
 
+    is_real_boot = staged_env is None
     env = staged_env or stage_runtime_rootfs(
         work_dir=work_dir,
         system=sys_key,
@@ -1047,23 +1854,23 @@ def run_boot_and_test(
         rootfs_cache_read_url=rootfs_cache_read_url,
         rootfs_cache_write_url=rootfs_cache_write_url,
         rootfs_cache_headers=rootfs_cache_headers,
+        prune_windowserver=False,
     )
 
-    resolved_bundle_id = bundle_id.strip()
-    if app_path.strip():
-        app_src = Path(app_path.strip()).resolve()
-        if not app_src.exists():
-            raise FileNotFoundError(f"app-path not found: {app_src}")
-        if not resolved_bundle_id:
-            resolved_bundle_id = _detect_bundle_id(app_src)
-        install_cmd = build_install_app_command(
-            env.fwprep_path,
-            env.root_dir,
-            app_src,
-            app_groups=parsed_groups,
-        )
-        print(f"[boot-and-test] Installing app into guest rootfs: {app_src.name}", flush=True)
-        subprocess.run(install_cmd, check=True)
+    plan = stage_boot_guest_plan(
+        env.root_dir,
+        env.work_dir,
+        system=sys_key,
+        fwprep_path=env.fwprep_path,
+        ikernel_path=env.ikernel_path,
+        app_path=app_path,
+        bundle_id=bundle_id,
+        app_groups=parsed_groups,
+        gps_lat=gps_lat,
+        gps_lon=gps_lon,
+        clipboard_text=clipboard_text,
+        compile_helper=None if is_real_boot else False,
+    )
 
     if gpu_record:
         print(GPU_RECORD_SCOPE_NOTE, flush=True)
@@ -1078,6 +1885,7 @@ def run_boot_and_test(
         gpu_record=gpu_record,
         panel_port=panel_port,
         proxy_env=env.proxy_env,
+        extra_env=plan["extra_env"],
     )
 
     popen_kwargs: dict[str, Any] = {
@@ -1087,12 +1895,12 @@ def run_boot_and_test(
         "text": True,
         "bufsize": 1,
     }
-    if os.name == "posix":
+    if _is_posix_host():
         popen_kwargs["start_new_session"] = True
 
     os_log_lines: list[str] = []
     boot_proc = subprocess.Popen(boot_cmd, **popen_kwargs)
-    pgid = os.getpgid(boot_proc.pid) if os.name == "posix" else boot_proc.pid
+    pgid = os.getpgid(boot_proc.pid) if _is_posix_host() else boot_proc.pid
     register_guest_process(pid=boot_proc.pid, pgid=pgid, work_dir=env.work_dir)
 
     def _pump_os_log() -> None:
@@ -1107,49 +1915,32 @@ def run_boot_and_test(
     screenshot_paths: list[str] = []
     audio_paths: list[str] = []
     deadline = time.monotonic() + max(5.0, float(timeout_minutes) * 60.0)
+    panel_env = build_panel_env(panel_port)
 
     try:
         panel_script = (
             env.panel_script
-            or _resolve_panel_script(env.work_dir)
+            or _resolve_panel_script(env.work_dir, env.ikernel_path)
             or (env.work_dir / "iDroid-src" / "tools" / "panel.py")
         )
 
-        if resolved_bundle_id and panel_script.is_file():
-            subprocess.run(
-                [sys.executable, str(panel_script), "--port", str(panel_port), "launch", resolved_bundle_id],
-                check=True,
-                timeout=max(5.0, deadline - time.monotonic()),
-            )
-
-        if gps_lat.strip() and gps_lon.strip() and panel_script.is_file():
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(panel_script),
-                    "--port",
-                    str(panel_port),
-                    "gps",
-                    gps_lat.strip(),
-                    gps_lon.strip(),
-                ],
-                check=True,
-                timeout=max(5.0, deadline - time.monotonic()),
-            )
-
-        if clipboard_text and panel_script.is_file():
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(panel_script),
-                    "--port",
-                    str(panel_port),
-                    "clipboard",
-                    clipboard_text,
-                ],
-                check=True,
-                timeout=max(5.0, deadline - time.monotonic()),
-            )
+        if is_real_boot:
+            remaining = deadline - time.monotonic()
+            _wait_for_panel_port(panel_port, boot_proc, timeout=min(60.0, max(5.0, remaining)))
+            if plan["helper_installed"]:
+                remaining = deadline - time.monotonic()
+                _wait_for_boot_ready(
+                    env.root_dir,
+                    boot_proc,
+                    timeout=min(120.0, max(5.0, remaining * 0.6)),
+                )
+            if panel_script.is_file():
+                subprocess.run(
+                    [sys.executable, str(panel_script), "wake"],
+                    env=panel_env,
+                    check=False,
+                    timeout=min(30.0, max(5.0, deadline - time.monotonic())),
+                )
 
         for action in actions:
             remaining = deadline - time.monotonic()
@@ -1158,8 +1949,14 @@ def run_boot_and_test(
             if action.kind == "wait":
                 time.sleep(min(float(action.args[0]), remaining))
                 continue
-            panel_cmd = build_panel_command(panel_script, panel_port, action, out_dir)
-            subprocess.run(panel_cmd, check=True, timeout=remaining)
+            panel_cmd = build_panel_command(
+                panel_script,
+                action,
+                out_dir,
+                logical_size=logical_size,
+                scale=scale,
+            )
+            subprocess.run(panel_cmd, env=panel_env, check=True, timeout=remaining)
             if action.kind == "shot":
                 screenshot_paths.append(str(out_dir / Path(action.args[0]).name))
             elif action.kind == "listen":
@@ -1216,6 +2013,7 @@ def run_boot_and_test(
         "crash_detected": crash_detected,
         "symbolicated_summary": symbolicated_summary,
         "audio_check": audio_check,
+        "boot_plan": plan,
     }
 
 

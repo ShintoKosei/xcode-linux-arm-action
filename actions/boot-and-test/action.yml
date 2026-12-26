@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "ios"
   device-model:
-    description: "Optional Apple device model override (defaults: iPhone14,7, iPad13,18, Watch7,1, AppleTV14,1, MacBookAir10,1)."
+    description: "Optional Apple device model override (defaults: iPhone14,7, iPad14,1, Watch7,1, AppleTV14,1, MacBookAir10,1)."
     required: false
     default: ""
   dynamic-island:

@@ -128,14 +128,18 @@ def build_idroid_binaries(
     no_apt: bool = False,
     cache_ikernel: bool = True,
     ikernel_cache_dir: str | Path = "",
+    require_panel: bool = False,
 ) -> tuple[Path, Path]:
     """Build or 0s-reuse upstream tiann/iDroid ikernel and fwprep natively for Linux ARM64."""
     cache_dir = resolve_ikernel_cache_dir(ikernel_cache_dir, cache_ikernel=cache_ikernel)
     if cache_dir is not None:
         cached_ikernel = cache_dir / "ikernel"
         cached_fwprep = cache_dir / "fwprep"
-        if _is_executable_binary(cached_ikernel) and (
-            skip_fwprep or _is_executable_binary(cached_fwprep)
+        panel_ok = (not require_panel) or (cache_dir / "tools" / "panel.py").is_file()
+        if (
+            _is_executable_binary(cached_ikernel)
+            and (skip_fwprep or _is_executable_binary(cached_fwprep))
+            and panel_ok
         ):
             print(
                 f"[stage_rootfs] Reusing cached GPL-3.0 iDroid binaries from {cache_dir} (0s cold start)",
@@ -147,7 +151,12 @@ def build_idroid_binaries(
     ikernel_path = out_dir / "ikernel"
     fwprep_path = out_dir / "fwprep"
 
-    if _is_executable_binary(ikernel_path) and (skip_fwprep or _is_executable_binary(fwprep_path)):
+    out_panel_ok = (not require_panel) or (out_dir / "tools" / "panel.py").is_file()
+    if (
+        _is_executable_binary(ikernel_path)
+        and (skip_fwprep or _is_executable_binary(fwprep_path))
+        and out_panel_ok
+    ):
         return ikernel_path, fwprep_path
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -164,10 +173,11 @@ def build_idroid_binaries(
     if not skip_fwprep and not fwprep_path.is_file():
         raise RuntimeError(f"build_idroid.sh did not produce expected binary: {fwprep_path}")
 
-    # Persist upstream GPL-3.0 guest/dns source alongside cached binaries so 0s cache hits
-    # still have idroid-dns.c and idroid-dns.entitlements without re-cloning iDroid-src.
+    # Persist upstream GPL-3.0 helper scripts & entitlements alongside cached binaries so 0s
+    # cache hits work without re-cloning iDroid-src.
     if cache_dir is not None:
-        src_dns_dir = work_dir / "iDroid-src" / "guest" / "dns"
+        idroid_src = work_dir / "iDroid-src"
+        src_dns_dir = idroid_src / "guest" / "dns"
         if (src_dns_dir / "idroid-dns.c").is_file() and (
             src_dns_dir / "idroid-dns.entitlements"
         ).is_file():
@@ -178,6 +188,17 @@ def build_idroid_binaries(
                 src_dns_dir / "idroid-dns.entitlements",
                 cached_dns_dir / "idroid-dns.entitlements",
             )
+
+        for rel_path in (
+            Path("tools") / "panel.py",
+            Path("scripts") / "sym.sh",
+            Path("guest") / "installer" / "entitlements.plist",
+        ):
+            src_asset = idroid_src / rel_path
+            if src_asset.is_file():
+                dst_asset = cache_dir / rel_path
+                dst_asset.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_asset, dst_asset)
 
     return ikernel_path, fwprep_path
 
@@ -368,7 +389,7 @@ def unpack_macos_rootfs(
             check=True,
         )
 
-    # Refresh macOS Data volume state (fwprep job runs later after Xcode & idroid-dns).
+    # Refresh macOS/iOS Data volume state (fwprep job runs later after Xcode & guest daemons).
     subprocess.run(
         [
             str(fwprep_path),
@@ -380,6 +401,8 @@ def unpack_macos_rootfs(
         ],
         check=True,
     )
+    root_dir.mkdir(parents=True, exist_ok=True)
+    (root_dir / ".idroid-device").write_text(f"{device}\n", encoding="utf-8")
     return root_dir
 
 

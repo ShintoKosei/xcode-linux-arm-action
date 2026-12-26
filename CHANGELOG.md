@@ -2,6 +2,28 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.0.1]
+
+### English
+
+Real-runner `ubuntu-24.04-arm` E2E hardening fixes aligning `actions/boot-and-test`, `actions/test-binary`, and `cache-ikernel` with upstream `tiann/iDroid@1a7bdada`:
+
+#### Fixed
+- **Upstream `panel.py` Protocol Alignment (`actions/boot-and-test`)**: Aligned `panel.py` invocation with upstream `tiann/iDroid@1a7bdada` by passing `IDROID_PANEL_PORT` via environment variable instead of `--port`, automatically normalizing logical/physical coordinates into `0..1` range for `tap`/`swipe`/`hold`, converting `hold` durations from milliseconds to seconds, and matching upstream `listen <out.wav> <seconds>` argument ordering.
+- **Zero-Xcode Guest Boot Helper (`src/guest_boot_helper.c` / `idroid-installd`)**: Replaced non-existent `fwprep install-app` and unsupported `panel.py launch`/`gps`/`clipboard` invocations with a Linux-compiled `idroid-installd` guest boot helper registered via `fwprep job`, providing `.ipa`/`.app` installation, App Group entitlements, simulated CoreLocation GPS, clipboard staging, foreground app launch, and panel-ready synchronization before executing `ui-script`.
+- **Verified Multi-OS `SYSTEM_PROFILES` & Safe Rootfs Switching**: Populated `SYSTEM_PROFILES` (`ios`, `ipados`, `watchos`, `tvos`, `macos`) with upstream `Device.java` / `fwprep` verified Apple CDN IPSW/OTA URLs, minimal required member lists, and `iPad14,1` as the `ipados` default (retaining the `iPad13,18` alias); added `.idroid-device` mismatch cleanup for safe same-job rootfs switching and preserved `WindowServer` during macOS `boot-and-test`.
+- **Complete `cache-ikernel` Tool Persistence & Auto Ad-Hoc Signing**: Persisted GPL-3.0 `tools/panel.py`, `scripts/sym.sh`, and `guest/installer/entitlements.plist` inside the `cache-ikernel` tool cache alongside `ikernel`/`fwprep`, and added automatic `rcodesign` ad-hoc signing for unsigned Mach-O inputs in `actions/test-binary`.
+
+### 简体中文
+
+针对 `ubuntu-24.04-arm` 真实 Runner E2E 运行场景的关键修复，完整对齐上游 `tiann/iDroid@1a7bdada` 协议：
+
+#### 修复
+- **对齐上游 `panel.py` 调用协议（`actions/boot-and-test`）**：改为通过 `IDROID_PANEL_PORT` 环境变量（而非 `--port`）传递端口，自动将 `tap`/`swipe`/`hold` 逻辑/物理坐标归一化为 `0..1` 区间、将 `hold` 时长由毫秒转换为秒，并按上游顺序传递 `listen <out.wav> <seconds>`。
+- **零 Xcode 依赖 Guest 启动助手（`src/guest_boot_helper.c` / `idroid-installd`）**：移除不存在的 `fwprep install-app` 与不受支持的 `panel.py launch`/`gps`/`clipboard` 调用，改为在 Linux 宿主机直接编译 `idroid-installd` 并通过 `fwprep job` 注册，实现 `.ipa`/`.app` 安装、App Group 权限配置、CoreLocation 模拟 GPS、剪贴板注入、前台应用拉起以及执行 `ui-script` 前的面板就绪同步。
+- **完善五大系统 `SYSTEM_PROFILES` 与同 Job Rootfs 安全切换**：为 `ios`、`ipados`、`watchos`、`tvos`、`macos` 填入上游 `Device.java` / `fwprep` 验证过的 Apple CDN IPSW/OTA 地址与最小成员清单，将 `ipados` 默认机型修正为 `iPad14,1`（保留 `iPad13,18` 兼容别名）；新增 `.idroid-device` 切换检测清理，并在 macOS `boot-and-test` 模式下保留 `WindowServer`。
+- **完善 `cache-ikernel` 工具缓存与自动 Ad-hoc 签名**：将纯 GPL-3.0 的 `tools/panel.py`、`scripts/sym.sh` 与 `guest/installer/entitlements.plist` 随 `ikernel`/`fwprep` 一并缓存，并在 `actions/test-binary` 中为未签名的 Mach-O 输入二进制自动执行 `rcodesign` Ad-hoc 签名。
+
 ## [v1.0.0]
 
 ### English
