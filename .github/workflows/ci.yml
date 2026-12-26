@@ -95,6 +95,48 @@ jobs:
             fi
           done
 
+      - name: Build live rcodesign-signed sample IPA and log measured ARM64 artifact sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          sys.path.insert(0, str(pathlib.Path.cwd()))
+          from tests.test_package_ipa import _create_test_app_bundle
+          from src.package_ipa import package_and_sign_app, verify_ipa_archive
+
+          work_root = pathlib.Path("/tmp/idroid-ci/sample-ipa-work")
+          work_root.mkdir(parents=True, exist_ok=True)
+          app_dir = _create_test_app_bundle(work_root, signed=False)
+          ipa_out = pathlib.Path("/tmp/idroid-ci/bin/sample-rcodesign.ipa")
+          packaged = package_and_sign_app(
+              app_dir,
+              output_path=ipa_out,
+              package_format="ipa",
+              signer="rcodesign",
+              work_dir=work_root / "pkg-work",
+          )
+          verified = verify_ipa_archive(
+              packaged,
+              require_code_signature=True,
+              require_arm64=True,
+          )
+          assert verified.macho.has_arm64 and verified.macho.has_code_signature and verified.macho.has_superblob
+
+          artifacts = [
+              ("ikernel", pathlib.Path("/tmp/idroid-ci/bin/ikernel")),
+              ("fwprep", pathlib.Path("/tmp/idroid-ci/bin/fwprep")),
+              ("sample-rcodesign.ipa", packaged),
+          ]
+          for label, path in artifacts:
+              size = path.stat().st_size
+              mib = size / (1024 * 1024)
+              mib_str = f"{mib:.2f}" if mib >= 0.01 else f"{mib:.4f}"
+              print(f"ARTIFACT_SIZE: {label} {size} bytes ({mib_str} MiB)")
+          PY
+
   xcodebuild-smoke:
     name: Headless xcodebuild Smoke Test (SwiftUI -> Signed IPA)
     runs-on: ubuntu-24.04-arm

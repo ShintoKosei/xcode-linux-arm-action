@@ -78,7 +78,7 @@ jobs:
 
       - name: Build Flutter iOS Runner.app in iDroid and sign .ipa on Linux
         id: flutter_ios
-        uses: <owner>/xcode-linux-arm-action@v1
+        uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
           toolchain-mode: "url"

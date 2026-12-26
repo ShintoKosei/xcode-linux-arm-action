@@ -41,7 +41,7 @@ jobs:
 
       - name: Build SwiftUI app in iDroid and sign .ipa with rcodesign
         id: build
-        uses: <owner>/xcode-linux-arm-action@v1
+        uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
           toolchain-mode: "url"

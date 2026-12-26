@@ -53,7 +53,7 @@ jobs:
 
       - name: 在 Linux ARM64 上构建并签名 iOS IPA
         id: ios
-        uses: <owner>/xcode-linux-arm-action@v1
+        uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
           toolchain-mode: "url"
@@ -97,7 +97,7 @@ jobs:
 ```yaml
 jobs:
   ios-ipa:
-    uses: <owner>/xcode-linux-arm-action/.github/workflows/reusable-ios-ipa.yml@v1
+    uses: ShintoKosei/xcode-linux-arm-action/.github/workflows/reusable-ios-ipa.yml@v1
     with:
       accept-apple-license: true
       toolchain-mode: "url"
@@ -220,10 +220,36 @@ GitHub 的 `ubuntu-24.04-arm` Runner 采用 ARM Neoverse-N2 处理器，**不支
 
 1. **SwiftUI / 原生 iOS（`prepare-swiftpm: "true"`）：** 先在 Linux ARM64 宿主机原生解析 SwiftPM 依赖与二进制 `.xcframework` 至 `/work/SourcePackages`，随后在 `iDroid` 内离线运行 `xcodebuild`。参考 [`examples/swiftui-ios.yml`](./examples/swiftui-ios.yml)。
 2. **KMP / Compose Multiplatform 双 Job 零 Mac 接力（`macos-cross-action` + `xcode-linux-arm-action`）：**
-   - **Job 1 (`ubuntu-24.04`, `x86_64`)：** 使用 `<owner>/macos-cross-action/actions/setup@v1`（提供 `iPhoneOS.sdk`）与 `<owner>/macos-cross-action/actions/setup-kotlin-native@v1`（`targets: "ios_arm64"`），在 Linux 原生 JVM + LLVM `ld64.lld` 下满速编译并链接 `ComposeApp.framework`。
+   - **Job 1 (`ubuntu-24.04`, `x86_64`)：** 使用 `ShintoKosei/macos-cross-action/actions/setup@v1`（提供 `iPhoneOS.sdk`）与 `ShintoKosei/macos-cross-action/actions/setup-kotlin-native@v1`（`targets: "ios_arm64"`），在 Linux 原生 JVM + LLVM `ld64.lld` 下满速编译并链接 `ComposeApp.framework`。
    - **Job 2 (`ubuntu-24.04-arm`, `aarch64`)：** 下载预链接好的 `.framework`，在 `iDroid` 内以 `SKIP_GRADLE_BUILD=YES` 编译 `iosApp.xcodeproj`（全程不在 `ikernel` 内启动 JVM），并在 Linux 上用 `rcodesign` 签出 `.ipa`。
    - 开箱即用模板：[`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml)。
 3. **Flutter 双 Job 接力：** Job 1 在原生 Linux 完成 `flutter pub get` 与资源包构建，Job 2 在 `iDroid` 内归档 `Runner.app` 并在 Linux 上签名导出 `Runner.ipa`。参考 [`examples/flutter-ios-relay.yml`](./examples/flutter-ios-relay.yml)。
+
+---
+
+## 在 Windows (WSL2) 与本地 Linux 上运行说明
+
+由于 `tiann/iDroid` 的 `ikernel` 直接在 Linux 内核上执行 ARM64 Darwin 二进制（无 CPU 指令模拟），本地运行能力取决于宿主机 CPU 架构：
+
+### 普通 x86_64 Windows (WSL2) 与 x86_64 Linux 主机
+
+`ikernel` **无法**在 `x86_64` 硬件上运行（预检会直接报错退出）。在普通 `x86_64` Windows WSL2 或 `x86_64` Linux 开发机上：
+
+- 在 Ubuntu 24.04 WSL2 中使用 [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action)（`bin/macos-cross`）直接在本地编译打包 macOS `.app`/`.dmg`，或满速预编译链接 KMP / Compose Multiplatform 的 `iosArm64` `.framework`。
+- 将最终的 `xcodebuild` 编译与 iOS `.ipa` 打包交由 GitHub 免费云端 **`ubuntu-24.04-arm`** Runner 执行（参考 [`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml)）。
+
+### Windows on ARM（ARM64 WSL2）与本地 ARM64 Linux 主机（`aarch64`）
+
+在 **Windows on ARM**（如搭载 Snapdragon X Elite 且 WSL2 内核已启用 `CONFIG_SECCOMP_FILTER` 的 ARM64 Ubuntu 24.04 WSL2）或**本地 ARM64 Linux 主机（`aarch64`）**上，可直接运行完整流程（`ikernel` + `fwprep` + 无头 `xcodebuild` + `rcodesign`）：
+
+- **务必使用原生 Linux `ext4` 分区**（例如 `~/work` 与 `/tmp/idroid-work`）存放 `iDroid` rootfs、解压后的 Xcode 与构建工作区——**严禁使用 `/mnt/*`（DrvFS / 9p）**，否则会破坏 macOS 大小写敏感性、Apple `.framework/Versions/Current` 符号链接以及挂载/chroot 行为。
+- 确认 `uname -m` 输出为 `aarch64` 且内核已开启 seccomp 过滤支持（`grep -E '^Seccomp:' /proc/self/status` 或 `zgrep CONFIG_SECCOMP_FILTER /proc/config.gz`），随后即可本地编译 `ikernel` 与 `fwprep`：
+
+  ```bash
+  bash src/build_idroid.sh --work-dir "$HOME/.cache/idroid-work" --out-dir "$HOME/.cache/idroid-work/bin"
+  ```
+
+- 在 `ext4` 上由 `rcodesign` 完成签名与校验后，再将最终 `.ipa` 产物拷贝至 Windows 挂载目录（如 `/mnt/c/...`）。
 
 ---
 

@@ -49,7 +49,7 @@ jobs:
           cache: gradle
 
       - name: Setup Apple SDKs and LLVM cross-linker
-        uses: <owner>/macos-cross-action/actions/setup@v1
+        uses: ShintoKosei/macos-cross-action/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
           sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}
@@ -57,10 +57,10 @@ jobs:
 
       - name: Unlock Kotlin/Native Linux ios_arm64 target
         id: kn
-        uses: <owner>/macos-cross-action/actions/setup-kotlin-native@v1
+        uses: ShintoKosei/macos-cross-action/actions/setup-kotlin-native@v1
         with:
           kotlin-version: "2.5.0"
-          compose-version: "1.11.0"
+          compose-version: "1.13.0"
           targets: "ios_arm64"
 
       - name: Compile and link iosArm64 Release framework on Linux
@@ -97,7 +97,7 @@ jobs:
 
       - name: Build iosApp.xcodeproj in iDroid and sign .ipa on Linux
         id: ios
-        uses: <owner>/xcode-linux-arm-action@v1
+        uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
           toolchain-mode: "url"

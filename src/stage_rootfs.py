@@ -7,10 +7,10 @@ import base64
 import hashlib
 import hmac
 import os
+import plistlib
 import shutil
 import subprocess
 import tarfile
-import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -175,7 +175,7 @@ def unpack_macos_rootfs(
             check=True,
         )
 
-    # Refresh macOS Data volume state and headless launchd pruning/cache patches.
+    # Refresh macOS Data volume state (fwprep job runs later after Xcode & idroid-dns).
     subprocess.run(
         [
             str(fwprep_path),
@@ -185,10 +185,6 @@ def unpack_macos_rootfs(
             "-ikernel",
             str(ikernel_path),
         ],
-        check=True,
-    )
-    subprocess.run(
-        [str(fwprep_path), "job", "-root", str(root_dir)],
         check=True,
     )
     return root_dir
@@ -530,8 +526,21 @@ def provision_xcode(
     )
 
 
+GUEST_IDROID_DNS_BUILD_CMD = (
+    "set -eu; "
+    "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer "
+    "PATH=/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin; "
+    "/usr/bin/xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=15.0 -O1 -fblocks "
+    "-framework CoreFoundation -framework SystemConfiguration "
+    "/private/tmp/idroid-dns-build/idroid-dns.c -o /usr/libexec/idroid-dns && "
+    "/usr/bin/codesign -f -s - --entitlements /private/tmp/idroid-dns-build/idroid-dns.entitlements "
+    "/usr/libexec/idroid-dns && "
+    "chmod 0755 /usr/libexec/idroid-dns"
+)
+
+
 def stage_optional_guest_dns(work_dir: Path, root_dir: Path) -> Path | None:
-    """Install a prebuilt Darwin idroid-dns-mac binary if provided by the environment."""
+    """Install a prebuilt Darwin idroid-dns-mac binary if explicitly provided."""
     candidates = [
         work_dir / "guest" / "idroid-dns-mac",
         work_dir / "guest" / "idroid-dns",
@@ -546,6 +555,179 @@ def stage_optional_guest_dns(work_dir: Path, root_dir: Path) -> Path | None:
             os.chmod(target, 0o755)
             return target
     return None
+
+
+def compile_and_stage_guest_idroid_dns(
+    work_dir: Path,
+    root_dir: Path,
+    ikernel_path: Path,
+) -> Path:
+    """Compile and ad-hoc sign idroid-dns inside the macOS guest after Xcode is provisioned."""
+    prebuilt = stage_optional_guest_dns(work_dir, root_dir)
+    if prebuilt is not None:
+        return prebuilt
+
+    dns_dir = work_dir / "iDroid-src" / "guest" / "dns"
+    src_c = dns_dir / "idroid-dns.c"
+    src_ent = dns_dir / "idroid-dns.entitlements"
+    if not src_c.is_file():
+        raise FileNotFoundError(f"Missing upstream guest DNS source: {src_c}")
+    if not src_ent.is_file():
+        raise FileNotFoundError(f"Missing upstream guest DNS entitlements: {src_ent}")
+
+    build_tmp = root_dir / "private" / "tmp" / "idroid-dns-build"
+    libexec_dir = root_dir / "usr" / "libexec"
+    target_bin = libexec_dir / "idroid-dns"
+
+    build_tmp.mkdir(parents=True, exist_ok=True)
+    libexec_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        shutil.copyfile(src_c, build_tmp / "idroid-dns.c")
+        shutil.copyfile(src_ent, build_tmp / "idroid-dns.entitlements")
+        print("[stage_rootfs] Compiling & signing guest /usr/libexec/idroid-dns via Xcode", flush=True)
+        subprocess.run(
+            [
+                str(ikernel_path),
+                "--root",
+                str(root_dir),
+                "--panel-port",
+                "0",
+                "/bin/sh",
+                "-c",
+                GUEST_IDROID_DNS_BUILD_CMD,
+            ],
+            check=True,
+        )
+    finally:
+        if build_tmp.exists():
+            shutil.rmtree(build_tmp, ignore_errors=True)
+
+    if not target_bin.is_file():
+        raise RuntimeError(f"Guest idroid-dns build did not produce {target_bin}")
+    return target_bin
+
+
+def run_fwprep_job(fwprep_path: Path, root_dir: Path) -> None:
+    """Register staged guest daemons (including idroid-dns) via fwprep job."""
+    subprocess.run(
+        [str(fwprep_path), "job", "-root", str(root_dir)],
+        check=True,
+    )
+
+
+def _is_preserved_headless_job(key: str, job: object) -> bool:
+    key_lower = key.lower()
+    if "idroid" in key_lower or "runner" in key_lower:
+        return True
+    if not isinstance(job, dict):
+        return False
+
+    label = str(job.get("Label") or "").lower()
+    if "idroid" in label or "runner" in label:
+        return True
+
+    program = job.get("Program")
+    if isinstance(program, str):
+        prog_lower = program.lower()
+        if program == "/usr/libexec/idroid-dns" or "idroid" in prog_lower or "runner" in prog_lower:
+            return True
+
+    prog_args = job.get("ProgramArguments")
+    if isinstance(prog_args, (list, tuple)) and prog_args and isinstance(prog_args[0], str):
+        first = prog_args[0]
+        first_lower = first.lower()
+        if first == "/usr/libexec/idroid-dns" or "idroid" in first_lower or "runner" in first_lower:
+            return True
+
+    return False
+
+
+def _is_gui_windowserver_job(key: str, job: object) -> bool:
+    if _is_preserved_headless_job(key, job):
+        return False
+
+    key_lower = key.lower()
+    if "com.apple.windowserver" in key_lower or "com.apple.loginwindow" in key_lower:
+        return True
+
+    if not isinstance(job, dict):
+        return False
+
+    label_lower = str(job.get("Label") or "").lower()
+    if label_lower in ("com.apple.windowserver", "com.apple.loginwindow"):
+        return True
+
+    program = job.get("Program")
+    if isinstance(program, str) and (
+        program.endswith("/WindowServer") or program.endswith("/loginwindow")
+    ):
+        return True
+
+    prog_args = job.get("ProgramArguments")
+    if isinstance(prog_args, (list, tuple)) and prog_args and isinstance(prog_args[0], str):
+        if prog_args[0].endswith("/WindowServer") or prog_args[0].endswith("/loginwindow"):
+            return True
+
+    return False
+
+
+def _detect_plist_format(raw: bytes) -> plistlib.PlistFormat:
+    return plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+
+
+def _write_plist_atomic(path: Path, data: object, fmt: plistlib.PlistFormat) -> None:
+    encoded = plistlib.dumps(data, fmt=fmt)
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_bytes(encoded)
+    os.replace(tmp_path, path)
+
+
+def prune_headless_launchd_plist(root_dir: Path) -> list[str]:
+    """Remove GUI WindowServer/loginwindow entries from launchd.plist after fwprep job."""
+    removed: list[str] = []
+    plist_path = root_dir / "System" / "Library" / "xpc" / "launchd.plist"
+
+    if plist_path.is_file():
+        raw = plist_path.read_bytes()
+        fmt = _detect_plist_format(raw)
+        doc = plistlib.loads(raw)
+        if isinstance(doc, dict):
+            for section_key in ("LaunchDaemons", "LaunchAgents"):
+                section = doc.get(section_key)
+                if isinstance(section, dict):
+                    to_remove = [
+                        k for k, v in section.items() if _is_gui_windowserver_job(str(k), v)
+                    ]
+                    for k in to_remove:
+                        del section[k]
+                        removed.append(str(k))
+
+            top_remove = [
+                k
+                for k, v in doc.items()
+                if k not in ("LaunchDaemons", "LaunchAgents")
+                and isinstance(v, dict)
+                and _is_gui_windowserver_job(str(k), v)
+            ]
+            for k in top_remove:
+                del doc[k]
+                removed.append(str(k))
+
+            _write_plist_atomic(plist_path, doc, fmt)
+
+    disabled_path = (
+        root_dir / "private" / "var" / "db" / "com.apple.xpc.launchd" / "disabled.plist"
+    )
+    if disabled_path.is_file():
+        raw_disabled = disabled_path.read_bytes()
+        disabled_fmt = _detect_plist_format(raw_disabled)
+        disabled_doc = plistlib.loads(raw_disabled)
+        if isinstance(disabled_doc, dict):
+            disabled_doc["com.apple.WindowServer"] = True
+            _write_plist_atomic(disabled_path, disabled_doc, disabled_fmt)
+
+    return removed
 
 
 def stage_environment(
@@ -573,7 +755,6 @@ def stage_environment(
     if fw_dir.exists():
         shutil.rmtree(fw_dir, ignore_errors=True)
 
-    stage_optional_guest_dns(wd, root_dir)
     proxy_env = sync_host_certificates_and_network(root_dir)
 
     ws_host = Path(
@@ -593,6 +774,14 @@ def stage_environment(
         xcfetch_cookies_b64=xcfetch_cookies_b64,
         xcode_version=xcode_version,
     )
+
+    # Strict post-Xcode sequence:
+    # 1) Compile & sign guest /usr/libexec/idroid-dns (or use explicit prebuilt override)
+    # 2) Run fwprep job -root to register idroid-dns (refreshes launchd.plist from .orig)
+    # 3) Prune WindowServer/loginwindow from launchd.plist immediately after fwprep job
+    compile_and_stage_guest_idroid_dns(wd, root_dir, ikernel_path)
+    run_fwprep_job(fwprep_path, root_dir)
+    prune_headless_launchd_plist(root_dir)
 
     return StagedEnvironment(
         work_dir=wd,

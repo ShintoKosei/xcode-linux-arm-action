@@ -53,7 +53,7 @@ jobs:
 
       - name: Build & sign iOS IPA on Linux ARM64
         id: ios
-        uses: <owner>/xcode-linux-arm-action@v1
+        uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
           toolchain-mode: "url"
@@ -97,7 +97,7 @@ jobs:
 ```yaml
 jobs:
   ios-ipa:
-    uses: <owner>/xcode-linux-arm-action/.github/workflows/reusable-ios-ipa.yml@v1
+    uses: ShintoKosei/xcode-linux-arm-action/.github/workflows/reusable-ios-ipa.yml@v1
     with:
       accept-apple-license: true
       toolchain-mode: "url"
@@ -220,10 +220,36 @@ This action solves that cleanly in two ways:
 
 1. **SwiftUI / Native iOS (`prepare-swiftpm: "true"`):** Pre-resolves SwiftPM repositories and binary `.xcframework` dependencies natively on the Linux ARM64 host into `/work/SourcePackages`, then runs `xcodebuild` offline inside `iDroid`. See [`examples/swiftui-ios.yml`](./examples/swiftui-ios.yml).
 2. **KMP / Compose Multiplatform 2-Job Relay (`macos-cross-action` + `xcode-linux-arm-action`):**
-   - **Job 1 (`ubuntu-24.04`, `x86_64`):** Uses `<owner>/macos-cross-action/actions/setup@v1` (`iPhoneOS.sdk`) and `<owner>/macos-cross-action/actions/setup-kotlin-native@v1` (`targets: "ios_arm64"`) to compile and link `ComposeApp.framework` on native Linux JVM + LLVM `ld64.lld` at full speed.
+   - **Job 1 (`ubuntu-24.04`, `x86_64`):** Uses `ShintoKosei/macos-cross-action/actions/setup@v1` (`iPhoneOS.sdk`) and `ShintoKosei/macos-cross-action/actions/setup-kotlin-native@v1` (`targets: "ios_arm64"`) to compile and link `ComposeApp.framework` on native Linux JVM + LLVM `ld64.lld` at full speed.
    - **Job 2 (`ubuntu-24.04-arm`, `aarch64`):** Downloads the pre-linked `.framework`, builds `iosApp.xcodeproj` in `iDroid` with `SKIP_GRADLE_BUILD=YES` (never launching a JVM inside `ikernel`), and signs the `.ipa` on Linux with `rcodesign`.
    - Ready-to-copy workflow: [`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml).
 3. **Flutter 2-Job Relay:** Resolves Dart/Pub packages and builds release assets on native Linux in Job 1, then archives `Runner.app` in `iDroid` and signs `Runner.ipa` on Linux in Job 2. See [`examples/flutter-ios-relay.yml`](./examples/flutter-ios-relay.yml).
+
+---
+
+## Local Build on Windows (WSL2) & Linux
+
+`tiann/iDroid`'s `ikernel` executes ARM64 Darwin binaries directly on the Linux kernel without CPU emulation, so local execution depends on your host CPU architecture:
+
+### Standard x86_64 Windows (WSL2) & x86_64 Linux
+
+`ikernel` **cannot** execute on `x86_64` hardware (preflight fails closed with a diagnostic). On standard `x86_64` Windows WSL2 or `x86_64` Linux workstations:
+
+- Use [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) (`bin/macos-cross`) locally in Ubuntu 24.04 WSL2 to build native macOS `.app`/`.dmg` bundles directly, or to pre-compile and link KMP / Compose Multiplatform `iosArm64` `.framework` binaries on your local machine at full JVM speed.
+- Hand off the final `xcodebuild` and iOS `.ipa` packaging step to free cloud GitHub-hosted **`ubuntu-24.04-arm`** runners using [`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml).
+
+### Windows on ARM (ARM64 WSL2) & Local ARM64 Linux Hosts (`aarch64`)
+
+On **Windows on ARM** (e.g. Snapdragon X Elite running ARM64 Ubuntu 24.04 WSL2 with `CONFIG_SECCOMP_FILTER` enabled in the WSL2 kernel) or **native ARM64 Linux hosts** (`aarch64`), you can run the full `xcode-linux-arm-action` pipeline (`ikernel` + `fwprep` + headless `xcodebuild` + `rcodesign`) locally:
+
+- **Always use a native Linux `ext4` partition** (such as `~/work` and `/tmp/idroid-work`) for the `iDroid` rootfs, Xcode extraction, and build workspace — **never `/mnt/*` (DrvFS / 9p)**, because Windows NTFS/DrvFS breaks macOS case sensitivity, Apple `.framework/Versions/Current` symlinks, and bind-mount/chroot semantics.
+- Verify `uname -m` returns `aarch64` and kernel seccomp filter support is active (`grep -E '^Seccomp:' /proc/self/status` or `zgrep CONFIG_SECCOMP_FILTER /proc/config.gz`), then compile `ikernel` + `fwprep` via:
+
+  ```bash
+  bash src/build_idroid.sh --work-dir "$HOME/.cache/idroid-work" --out-dir "$HOME/.cache/idroid-work/bin"
+  ```
+
+- Once the `.ipa` is signed and verified by `rcodesign` on `ext4`, you may copy only the finished `.ipa` artifact to a Windows mount path (e.g. `/mnt/c/...`).
 
 ---
 

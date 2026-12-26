@@ -14,7 +14,7 @@ set -euo pipefail
 
 IDROID_REPO="https://github.com/tiann/iDroid.git"
 IDROID_COMMIT="1a7bdada05131e92e64c99215f5cbeb6381c6528"
-GO_REQUIRED_VERSION="1.26.0"
+GO_FALLBACK_VERSION="go1.26.0"
 
 WORK_DIR="${IDROID_WORK_DIR:-/tmp/idroid-work}"
 OUT_DIR=""
@@ -93,18 +93,25 @@ install_apt_deps() {
   fi
 
   local pkgs=()
-  command -v cmake >/dev/null 2>&1 || pkgs+=(cmake)
-  command -v ninja >/dev/null 2>&1 || pkgs+=(ninja-build)
-  command -v git >/dev/null 2>&1 || pkgs+=(git)
+  command -v gcc >/dev/null 2>&1 || pkgs+=(gcc)
+  command -v g++ >/dev/null 2>&1 || pkgs+=(g++)
+  if ! dpkg -s libc6-dev >/dev/null 2>&1 && [[ ! -f /usr/include/stdio.h ]]; then
+    pkgs+=(libc6-dev)
+  fi
+  command -v pkg-config >/dev/null 2>&1 || pkgs+=(pkg-config)
   command -v patch >/dev/null 2>&1 || pkgs+=(patch)
-  command -v strip >/dev/null 2>&1 || pkgs+=(binutils)
-  command -v file >/dev/null 2>&1 || pkgs+=(file)
   if [[ ! -f /usr/include/zlib.h ]]; then
     pkgs+=(zlib1g-dev)
   fi
-  if ! command -v g++-14 >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1; then
-    pkgs+=(g++)
+  command -v cmake >/dev/null 2>&1 || pkgs+=(cmake)
+  command -v ninja >/dev/null 2>&1 || pkgs+=(ninja-build)
+  command -v strip >/dev/null 2>&1 || pkgs+=(binutils)
+  command -v file >/dev/null 2>&1 || pkgs+=(file)
+  if [[ ! -f /etc/ssl/certs/ca-certificates.crt ]]; then
+    pkgs+=(ca-certificates)
   fi
+  command -v curl >/dev/null 2>&1 || pkgs+=(curl)
+  command -v git >/dev/null 2>&1 || pkgs+=(git)
 
   local apt_updated=0
   if [[ "${#pkgs[@]}" -gt 0 ]]; then
@@ -127,37 +134,62 @@ install_apt_deps() {
   fi
 }
 
+go_version_meets_min() {
+  local ver="$1"
+  if [[ "$ver" =~ ^go([0-9]+)\.([0-9]+) ]]; then
+    local major="${BASH_REMATCH[1]}"
+    local minor="${BASH_REMATCH[2]}"
+    if (( major > 1 || (major == 1 && minor >= 26) )); then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+resolve_go_download_version() {
+  local latest=""
+  latest="$(curl -fsSL --retry 3 --retry-delay 2 "https://go.dev/VERSION?m=text" 2>/dev/null | head -n 1 | tr -d '\r\n' || true)"
+  if [[ "$latest" =~ ^go([2-9]\.|1\.(2[6-9]|[3-9][0-9])) ]]; then
+    printf '%s\n' "$latest"
+  else
+    printf '%s\n' "$GO_FALLBACK_VERSION"
+  fi
+}
+
 ensure_go_toolchain() {
   local go_bin=""
+  local ver=""
   if command -v go >/dev/null 2>&1; then
     go_bin="$(command -v go)"
-  elif [[ -x "$WORK_DIR/go-toolchain/go/bin/go" ]]; then
-    go_bin="$WORK_DIR/go-toolchain/go/bin/go"
-  fi
-
-  if [[ -n "$go_bin" ]]; then
-    local ver
     ver="$("$go_bin" env GOVERSION 2>/dev/null || "$go_bin" version | awk '{print $3}')"
-    echo "[build_idroid] Found Go toolchain: $ver ($go_bin)"
-    # Go 1.21+ supports GOTOOLCHAIN=auto to download Go 1.26.0 as declared in go.mod.
-    if [[ "$ver" == go1.26* || "$ver" == go1.27* ]]; then
+    echo "[build_idroid] Found host Go toolchain: $ver ($go_bin)"
+    if go_version_meets_min "$ver"; then
       export PATH="$(dirname "$go_bin"):$PATH"
       return 0
     fi
   fi
 
-  # Download official Go 1.26.0 linux-arm64 toolchain into WORK_DIR to guarantee exact parity
-  # with upstream tools/fwprep/go.mod (go 1.26.0).
   local go_root="$WORK_DIR/go-toolchain"
-  if [[ ! -x "$go_root/go/bin/go" ]]; then
-    local tar_url="https://go.dev/dl/go${GO_REQUIRED_VERSION}.linux-arm64.tar.gz"
-    local tar_file="$WORK_DIR/go${GO_REQUIRED_VERSION}.linux-arm64.tar.gz"
-    echo "[build_idroid] Downloading Go ${GO_REQUIRED_VERSION} (linux-arm64) for fwprep..."
-    mkdir -p "$go_root"
-    curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "$tar_file"
-    tar -xzf "$tar_file" -C "$go_root"
-    rm -f "$tar_file"
+  if [[ -x "$go_root/go/bin/go" ]]; then
+    ver="$("$go_root/go/bin/go" env GOVERSION 2>/dev/null || "$go_root/go/bin/go" version | awk '{print $3}')"
+    if go_version_meets_min "$ver"; then
+      echo "[build_idroid] Reusing staged Go toolchain: $ver ($go_root/go/bin/go)"
+      export PATH="$go_root/go/bin:$PATH"
+      return 0
+    fi
+    rm -rf "$go_root"
   fi
+
+  # Auto-fetch official Go >= 1.26 linux-arm64 toolchain into WORK_DIR to satisfy tools/fwprep/go.mod.
+  local go_ver
+  go_ver="$(resolve_go_download_version)"
+  local tar_url="https://go.dev/dl/${go_ver}.linux-arm64.tar.gz"
+  local tar_file="$WORK_DIR/${go_ver}.linux-arm64.tar.gz"
+  echo "[build_idroid] Downloading ${go_ver} (linux-arm64) for fwprep..."
+  mkdir -p "$go_root"
+  curl -fsSL --retry 3 --retry-delay 2 "$tar_url" -o "$tar_file"
+  tar -xzf "$tar_file" -C "$go_root"
+  rm -f "$tar_file"
   export PATH="$go_root/go/bin:$PATH"
 }
 
@@ -193,7 +225,7 @@ checkout_upstream "$SRC_DIR"
 
 CXX_BIN="g++"
 CC_BIN="gcc"
-if command -v g++-14 >/dev/null 2>&1; then
+if command -v g++-14 >/dev/null 2>&1 && command -v gcc-14 >/dev/null 2>&1; then
   CXX_BIN="g++-14"
   CC_BIN="gcc-14"
 fi
@@ -227,7 +259,7 @@ if [[ "$SKIP_FWPREP" -eq 0 ]]; then
   (
     cd "$SRC_DIR/tools/fwprep"
     export GOTOOLCHAIN=auto
-    CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o "$OUT_DIR/fwprep" .
+    CC="$CC_BIN" CXX="$CXX_BIN" CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o "$OUT_DIR/fwprep" .
   )
   chmod 0755 "$OUT_DIR/fwprep"
   if command -v file >/dev/null 2>&1; then
