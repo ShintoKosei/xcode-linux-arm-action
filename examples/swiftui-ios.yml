@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build SwiftUI app in iDroid and sign .ipa with rcodesign
         id: build
@@ -83,7 +83,7 @@ jobs:
           # entitlements-path: "MyApp/MyApp.entitlements"
 
       - name: Upload signed SwiftUI .ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: swiftui-ios-ipa
           path: ${{ steps.build.outputs.ipa-path }}

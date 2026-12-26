@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "SemVer release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Publish Release & Update Floating Major Tag
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Resolve target release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${REF_NAME}}"
+          if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "ERROR: Release tag must match vMAJOR.MINOR.PATCH, got '${TAG}'." >&2
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          if [[ "${MAJOR}" -le 1 ]]; then
+            FLOATING="v1"
+          else
+            FLOATING="v${MAJOR}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "floating=${FLOATING}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release tag '${TAG}' -> floating major tag '${FLOATING}'"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Run quick release verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip pytest pyyaml
+          node --check dist/*.mjs
+          bash -n src/build_idroid.sh tools/create-private-xcode-archive.sh
+          pytest -q
+
+      - name: Extract matching CHANGELOG.md section
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          tag = os.environ["TAG"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          header_re = re.compile(rf"^## \[{re.escape(tag)}\](?:\s.*)?$", re.MULTILINE)
+          match = header_re.search(text)
+          if not match:
+              sys.exit(f"ERROR: Could not find '## [{tag}]' section in CHANGELOG.md")
+
+          start = match.end()
+          next_hdr = re.search(r"^## \[", text[start:], re.MULTILINE)
+          body = text[start : start + next_hdr.start()] if next_hdr else text[start:]
+          body = body.strip()
+          if not body:
+              sys.exit(f"ERROR: Empty release notes for '## [{tag}]' in CHANGELOG.md")
+
+          out = pathlib.Path("/tmp/release-notes.md")
+          out.write_text(body + "\n", encoding="utf-8")
+          print(f"Extracted {len(body)} bytes of release notes for {tag}")
+          PY
+
+      - name: Create or update GitHub Release (zero binary assets)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --title "${TAG}" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" \
+              --verify-tag \
+              --title "${TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi
+
+      - name: Atomically update floating major tag
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          FLOATING: ${{ steps.meta.outputs.floating }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa "${FLOATING}" "${TAG}^{commit}" -m "Floating ${FLOATING} tag (-> ${TAG})"
+          git push origin "refs/tags/${FLOATING}" --force

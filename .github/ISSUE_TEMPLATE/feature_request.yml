@@ -1,0 +1,46 @@
+name: Feature Request
+description: Propose a new capability, ecosystem relay template, or workflow improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: This repository strictly maintains **zero Apple binary redistribution** and `GPL-3.0-only` licensing. Requests for hosted Apple SDK/Xcode downloads cannot be accepted.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - "SwiftUI / Native iOS & SwiftPM Pre-Staging"
+        - "KMP / Compose Multiplatform 2-Job Relay"
+        - "Flutter iOS Relay"
+        - "Linux Code Signing & Packaging (rcodesign / ldid / ipa / tipa / deb)"
+        - "iDroid Runtime / IPSW Staging / Headless launchd"
+        - "Reusable Workflow / CI / Documentation"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow challenge are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired inputs, outputs, CLI behavior, or workflow pattern.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you considered.

@@ -108,7 +108,7 @@ on:
         required: false
         default: "ios-ipa"
       upload-artifact:
-        description: "Upload the resulting packaged artifact with actions/upload-artifact@v4."
+        description: "Upload the resulting packaged artifact with actions/upload-artifact@v7."
         type: boolean
         required: false
         default: true
@@ -159,7 +159,7 @@ jobs:
 
     steps:
       - name: Checkout caller repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref }}
 
@@ -250,7 +250,7 @@ jobs:
           PY
 
       - name: Checkout xcode-linux-arm-action
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ steps.prep.outputs.action_repo }}
           ref: ${{ steps.prep.outputs.action_ref }}
@@ -286,7 +286,7 @@ jobs:
 
       - name: Upload packaged iOS artifact
         if: ${{ inputs.upload-artifact }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-name }}
           path: ${{ steps.xcode.outputs.ipa-path }}

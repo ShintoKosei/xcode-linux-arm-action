@@ -1,8 +1,8 @@
-name: "Xcode on Linux ARM64 (iDroid)"
+name: "Xcode Headless iOS Builder on ARM64 Linux (iDroid)"
 description: "Build iOS/macOS projects headlessly with Xcode inside iDroid on ubuntu-24.04-arm and sign/package .ipa/.tipa/.deb on Linux."
 branding:
   icon: "smartphone"
-  color: "blue"
+  color: "purple"
 
 inputs:
   accept-apple-license:

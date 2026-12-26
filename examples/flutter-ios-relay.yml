@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Flutter SDK (Linux)
         uses: subosito/flutter-action@v2
@@ -51,7 +51,7 @@ jobs:
           flutter build bundle --release
 
       - name: Upload prepared Flutter artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flutter-linux-prep
           path: |
@@ -68,10 +68,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download prepared Flutter artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: flutter-linux-prep
           path: .
@@ -122,7 +122,7 @@ jobs:
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
 
       - name: Upload signed Flutter .ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flutter-ios-ipa
           path: ${{ steps.flutter_ios.outputs.ipa-path }}

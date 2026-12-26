@@ -39,10 +39,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -73,7 +73,7 @@ jobs:
           ./gradlew ${KMP_MACOS_GRADLE_ARGS} :composeApp:linkReleaseFrameworkIosArm64
 
       - name: Upload pre-linked ComposeApp.framework
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kmp-ios-arm64-framework
           path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp.framework
@@ -87,10 +87,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download pre-linked ComposeApp.framework
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: kmp-ios-arm64-framework
           path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp.framework
@@ -133,7 +133,7 @@ jobs:
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
 
       - name: Upload signed iOS .ipa
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ios-app-ipa
           path: ${{ steps.ios.outputs.ipa-path }}

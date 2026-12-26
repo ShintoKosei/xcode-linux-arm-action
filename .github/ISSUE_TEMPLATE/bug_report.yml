@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug in xcode-linux-arm-action, iDroid staging, xcodebuild execution, or Linux IPA packaging.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please sanitize all secrets (private bucket URLs, HTTP headers, `.p12`, `cookies.json`) before submitting.
+        For security vulnerabilities, use [Private Vulnerability Reporting](https://github.com/ShintoKosei/xcode-linux-arm-action/security/advisories/new).
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Runner / Host Environment
+      options:
+        - "ubuntu-24.04-arm (GitHub-hosted)"
+        - "ARM64 Linux (self-hosted aarch64)"
+        - "Windows on ARM (ARM64 WSL2)"
+        - "x86_64 Linux / WSL2 (preflight or 2-job relay)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: toolchain_mode
+    attributes:
+      label: Toolchain Mode
+      options:
+        - "url (private .tar.zst archive)"
+        - "xcfetch (Apple Developer cookies)"
+        - "N/A (build_idroid / packaging / docs)"
+    validations:
+      required: true
+
+  - type: input
+    id: action_ref
+    attributes:
+      label: Action Version / Ref
+      placeholder: "e.g. ShintoKosei/xcode-linux-arm-action@v1 or v0.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Describe the issue and the expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Minimal Workflow Snippet (Sanitized)
+      description: Paste the relevant workflow steps with all secrets redacted.
+      render: yaml
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Error Logs
+      description: Paste the failing step output (no credentials or private URLs).
+      render: text
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Hygiene Checklist
+      options:
+        - label: I have redacted all secrets, private archive URLs, headers, and signing certificates.
+          required: true
+        - label: I have confirmed my runner is ARM64 (`ubuntu-24.04-arm` / `aarch64`) when executing `ikernel`.
+          required: false

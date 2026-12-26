@@ -1,8 +1,15 @@
 # xcode-linux-arm-action
 
-[English](./README.md)
+[![CI](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml/badge.svg)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?include_prereleases&sort=semver)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux%20%2F%20WSL2-purple.svg)](#架构概览与-ubuntu-2404-arm-硬件要求)
+
+[English](README.md) | 简体中文
 
 在 GitHub 托管的 **`ubuntu-24.04-arm` (`aarch64`)** Runner 上基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) 无头运行 `xcodebuild`，并在 Linux 原生环境使用 [`rcodesign`](https://github.com/indygreg/apple-platform-rs) 或 `ldid` 完成 `.ipa` / `.tipa` / `.deb` 签名与打包——**零 macOS Runner 依赖**，**零 Apple 二进制分发**。
+
+> **配套仓库 — [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action)（`Apache-2.0`）：** 如果需要在 `x86_64` `ubuntu-24.04` / WSL2 上交叉编译打包原生 macOS `.app`/`.dmg`，或在移交 `xcode-linux-arm-action` 前满速预编译链接 KMP / Compose Multiplatform `iosArm64` `.framework`，请配合 [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) 使用（详见 [`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml)）。
 
 ---
 
@@ -49,7 +56,7 @@ jobs:
   build-ios:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 在 Linux ARM64 上构建并签名 iOS IPA
         id: ios
@@ -86,7 +93,7 @@ jobs:
           p12-password: ${{ secrets.IOS_P12_PASSWORD }}
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ios-ipa
           path: ${{ steps.ios.outputs.ipa-path }}

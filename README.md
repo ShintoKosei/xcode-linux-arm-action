@@ -1,8 +1,15 @@
 # xcode-linux-arm-action
 
-[简体中文](./README.zh-CN.md)
+[![CI](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml/badge.svg)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?include_prereleases&sort=semver)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux%20%2F%20WSL2-purple.svg)](#architecture--ubuntu-2404-arm-requirement)
+
+English | [简体中文](README.zh-CN.md)
 
 Run headless `xcodebuild` on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners using [`tiann/iDroid`](https://github.com/tiann/iDroid), and sign & package `.ipa` / `.tipa` / `.deb` artifacts natively on Linux with [`rcodesign`](https://github.com/indygreg/apple-platform-rs) or `ldid` — with **zero macOS runners** and **zero redistributed Apple binaries**.
+
+> **Companion Repository — [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) (`Apache-2.0`):** Need to cross-compile native macOS `.app`/`.dmg` bundles on `x86_64` `ubuntu-24.04` / WSL2, or pre-link KMP / Compose Multiplatform `iosArm64` `.framework`s at full native JVM speed before handing off to `xcode-linux-arm-action`? Pair this repo with [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) (see [`examples/kmp-compose-ios-relay.yml`](./examples/kmp-compose-ios-relay.yml)).
 
 ---
 
@@ -49,7 +56,7 @@ jobs:
   build-ios:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build & sign iOS IPA on Linux ARM64
         id: ios
@@ -86,7 +93,7 @@ jobs:
           p12-password: ${{ secrets.IOS_P12_PASSWORD }}
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ios-ipa
           path: ${{ steps.ios.outputs.ipa-path }}
