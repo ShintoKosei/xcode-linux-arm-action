@@ -1,0 +1,120 @@
+name: "Xcode on Linux ARM64 (iDroid)"
+description: "Build iOS/macOS projects headlessly with Xcode inside iDroid on ubuntu-24.04-arm and sign/package .ipa/.tipa/.deb on Linux."
+branding:
+  icon: "smartphone"
+  color: "blue"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of Apple macOS and Xcode Software License Agreements."
+    required: false
+    default: "false"
+  toolchain-mode:
+    description: "Xcode provisioning mode: 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies via xcfetch + unxip)."
+    required: false
+    default: "url"
+  xcode-archive-url:
+    description: "URL to a private slim Xcode .tar.zst archive (required when toolchain-mode is 'url')."
+    required: false
+    default: ""
+  xcode-archive-sha256:
+    description: "Optional SHA-256 hex digest to verify the downloaded Xcode archive."
+    required: false
+    default: ""
+  xcode-archive-headers:
+    description: "Optional newline-separated HTTP headers (Header: Value) sent when downloading xcode-archive-url."
+    required: false
+    default: ""
+  xcfetch-cookies-b64:
+    description: "Base64-encoded xcfetch cookies.json payload (required when toolchain-mode is 'xcfetch')."
+    required: false
+    default: ""
+  xcode-version:
+    description: "Optional Xcode version selector for xcfetch mode (for example '16.2')."
+    required: false
+    default: ""
+  ipsw-url:
+    description: "Optional override URL for Apple's official macOS Restore .ipsw used for selective HTTP Range staging."
+    required: false
+    default: ""
+  free-disk-space:
+    description: "Reclaim runner disk space (/usr/share/dotnet, /usr/local/lib/android, /opt/ghc, CodeQL) before staging."
+    required: false
+    default: "true"
+  prepare-swiftpm:
+    description: "Pre-resolve SwiftPM packages and binary xcframeworks on the Linux ARM64 host to avoid guest MAP_JIT SIGILL."
+    required: false
+    default: "false"
+  swiftpm-project-dir:
+    description: "Project directory containing Package.swift or .xcodeproj for host-side SwiftPM pre-resolution."
+    required: false
+    default: "."
+  command:
+    description: "Shell command executed inside the headless iDroid guest environment."
+    required: false
+    default: ""
+  timeout-minutes:
+    description: "Maximum duration in minutes for the guest command execution."
+    required: false
+    default: "60"
+  work-dir:
+    description: "Working directory on the Linux host for staging iDroid, rootfs, and temporary build artifacts."
+    required: false
+    default: "/tmp/idroid-work"
+  app-path:
+    description: "Path to the compiled .app bundle (host path or guest /work/workspace relative path) to sign and package."
+    required: false
+    default: ""
+  ipa-output-path:
+    description: "Output path for the packaged .ipa, .tipa, or .deb artifact."
+    required: false
+    default: ""
+  package-format:
+    description: "Output package format: 'ipa', 'tipa', or 'deb'."
+    required: false
+    default: "ipa"
+  signer:
+    description: "Code signing backend on Linux: 'rcodesign', 'ldid', or 'none'."
+    required: false
+    default: "rcodesign"
+  p12-base64:
+    description: "Base64-encoded PKCS#12 (.p12) signing identity certificate."
+    required: false
+    default: ""
+  p12-file:
+    description: "Path to a PKCS#12 (.p12) signing identity file."
+    required: false
+    default: ""
+  p12-password:
+    description: "Password protecting the PKCS#12 (.p12) signing certificate."
+    required: false
+    default: ""
+  mobileprovision-base64:
+    description: "Base64-encoded .mobileprovision provisioning profile."
+    required: false
+    default: ""
+  mobileprovision-file:
+    description: "Path to a .mobileprovision provisioning profile file."
+    required: false
+    default: ""
+  entitlements-path:
+    description: "Optional path to an entitlements plist file for signing."
+    required: false
+    default: ""
+
+outputs:
+  root:
+    description: "Path to the staged iDroid guest root filesystem."
+  ikernel:
+    description: "Path to the built ARM64 Linux ikernel binary."
+  runner:
+    description: "Path to the generated reusable guest command runner script."
+  guest-workspace:
+    description: "Workspace mount path visible inside the iDroid guest (/work/workspace)."
+  ipa-path:
+    description: "Path to the packaged and verified .ipa, .tipa, or .deb output artifact."
+
+runs:
+  using: "node24"
+  main: "dist/main.mjs"
+  post: "dist/post.mjs"

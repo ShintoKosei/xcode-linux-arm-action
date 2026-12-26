@@ -1,0 +1,90 @@
+# Single-Job SwiftUI iOS Build on Linux ARM64 with Host SwiftPM Pre-Staging
+#
+# Uses `prepare-swiftpm: "true"` to resolve Swift Package Manager dependencies and binary
+# `.xcframework` artifacts natively on the Linux ARM64 host into `/work/SourcePackages`
+# BEFORE starting headless `xcodebuild` inside `iDroid`. This avoids Apple Silicon
+# `MAP_JIT` APRR traps (`SIGILL`) during heavy SwiftPM manifest evaluation inside `ikernel`.
+#
+# Required repository secrets (toolchain-mode: "url"):
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers (e.g. "Authorization: Bearer ...")
+#
+# Alternative (toolchain-mode: "xcfetch"):
+#   Set `toolchain-mode: "xcfetch"`, `xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}`,
+#   and `xcode-version: "16.2"`.
+#
+# Optional signing secrets (omit for ad-hoc signing via rcodesign):
+#   - IOS_P12_BASE64             : Base64-encoded Apple Developer / Distribution .p12
+#   - IOS_P12_PASSWORD           : Password for the .p12
+#   - IOS_MOBILEPROVISION_BASE64 : Base64-encoded .mobileprovision profile
+
+name: SwiftUI iOS IPA (Linux ARM64)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-swiftui-ipa:
+    name: Build & Sign SwiftUI iOS IPA
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build SwiftUI app in iDroid and sign .ipa with rcodesign
+        id: build
+        uses: <owner>/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          # Alternative authenticated Apple Developer download mode:
+          # toolchain-mode: "xcfetch"
+          # xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
+          # xcode-version: "16.2"
+          free-disk-space: "true"
+          prepare-swiftpm: "true"
+          swiftpm-project-dir: "."
+          timeout-minutes: "60"
+          command: |
+            xcodebuild \
+              -project /work/workspace/MyApp.xcodeproj \
+              -scheme MyApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -clonedSourcePackagesDirPath /work/SourcePackages \
+              -disableAutomaticPackageResolution \
+              -skipPackageUpdates \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/MyApp.app"
+          ipa-output-path: "dist/MyApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+          # entitlements-path: "MyApp/MyApp.entitlements"
+
+      - name: Upload signed SwiftUI .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: swiftui-ios-ipa
+          path: ${{ steps.build.outputs.ipa-path }}
+          if-no-files-found: error

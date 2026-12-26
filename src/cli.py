@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""CLI entrypoint invoked by dist/main.mjs for xcode-linux-arm-action."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from src.package_ipa import package_and_sign_app
+from src.preflight import (
+    enforce_apple_license,
+    enforce_arm64_host,
+    get_bool_input,
+    get_input,
+    reclaim_disk_space,
+    set_github_output,
+    validate_packaging_options,
+    validate_toolchain_mode,
+)
+from src.prepare_host_deps import (
+    GUEST_SOURCE_PACKAGES_PATH,
+    prepare_swiftpm_dependencies,
+)
+from src.run_guest import run_guest_command, write_runner_script
+from src.stage_rootfs import GUEST_WORKSPACE_PATH, stage_environment
+
+
+def resolve_app_path(raw_app_path: str, host_workspace: Path, root_dir: Path) -> Path:
+    """Resolve an app-path provided either as a guest /work/workspace path or host path."""
+    cleaned = raw_app_path.strip()
+    if cleaned.startswith(GUEST_WORKSPACE_PATH + "/"):
+        rel = cleaned[len(GUEST_WORKSPACE_PATH) + 1 :]
+        return (host_workspace / rel).resolve()
+    if cleaned.startswith("/") and not Path(cleaned).exists():
+        guest_mapped = root_dir / cleaned.lstrip("/")
+        if guest_mapped.exists():
+            return guest_mapped.resolve()
+    candidate = Path(cleaned)
+    if candidate.is_absolute():
+        return candidate
+    return (host_workspace / candidate).resolve()
+
+
+def main() -> int:
+    # 1. Preflight fail-closed checks.
+    enforce_apple_license(get_input("accept-apple-license", "false"))
+    enforce_arm64_host()
+
+    toolchain_mode = get_input("toolchain-mode", "url")
+    xcode_archive_url = get_input("xcode-archive-url", "")
+    xcode_archive_sha256 = get_input("xcode-archive-sha256", "")
+    xcode_archive_headers = get_input("xcode-archive-headers", "")
+    xcfetch_cookies_b64 = get_input("xcfetch-cookies-b64", "")
+    xcode_version = get_input("xcode-version", "")
+    ipsw_url = get_input("ipsw-url", "")
+    free_disk = get_bool_input("free-disk-space", default=True)
+    prepare_swiftpm = get_bool_input("prepare-swiftpm", default=False)
+    swiftpm_project_dir = get_input("swiftpm-project-dir", ".")
+    command = get_input("command", "")
+    timeout_minutes = float(get_input("timeout-minutes", "60"))
+    work_dir = get_input("work-dir", "/tmp/idroid-work")
+    app_path = get_input("app-path", "")
+    ipa_output_path = get_input("ipa-output-path", "")
+    package_format = get_input("package-format", "ipa")
+    signer = get_input("signer", "rcodesign")
+    p12_base64 = get_input("p12-base64", "")
+    p12_file = get_input("p12-file", "")
+    p12_password = get_input("p12-password", "")
+    mobileprovision_base64 = get_input("mobileprovision-base64", "")
+    mobileprovision_file = get_input("mobileprovision-file", "")
+    entitlements_path = get_input("entitlements-path", "")
+
+    try:
+        validate_toolchain_mode(
+            toolchain_mode,
+            xcode_archive_url=xcode_archive_url,
+            xcfetch_cookies_b64=xcfetch_cookies_b64,
+            require_credentials=True,
+        )
+        validate_packaging_options(package_format, signer)
+    except ValueError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+
+    # 2. Reclaim runner disk space before downloading IPSW / Xcode.
+    reclaimed = reclaim_disk_space(enabled=free_disk)
+    if reclaimed:
+        print(f"[preflight] Reclaimed runner directories: {', '.join(reclaimed)}", flush=True)
+
+    # 3. Stage iDroid, macOS rootfs, CA/proxy/workspace mount, and Xcode.
+    host_workspace = Path(os.environ.get("GITHUB_WORKSPACE") or os.getcwd()).resolve()
+    staged = stage_environment(
+        work_dir=work_dir,
+        toolchain_mode=toolchain_mode,
+        xcode_archive_url=xcode_archive_url,
+        xcode_archive_sha256=xcode_archive_sha256,
+        xcode_archive_headers=xcode_archive_headers,
+        xcfetch_cookies_b64=xcfetch_cookies_b64,
+        xcode_version=xcode_version,
+        ipsw_url=ipsw_url,
+        host_workspace=host_workspace,
+    )
+
+    # 4. Optional Linux host SwiftPM pre-resolution (avoids Neoverse-N2 MAP_JIT SIGILL).
+    extra_xcodebuild_flags: tuple[str, ...] = ()
+    if prepare_swiftpm:
+        proj_path = (host_workspace / swiftpm_project_dir).resolve()
+        sp_host = staged.root_dir / "work" / "SourcePackages"
+        prep = prepare_swiftpm_dependencies(
+            proj_path,
+            sp_host,
+            guest_source_packages=GUEST_SOURCE_PACKAGES_PATH,
+        )
+        extra_xcodebuild_flags = prep.xcodebuild_flags
+
+    # 5. Write reusable guest runner script and export base outputs.
+    runner_script = write_runner_script(
+        staged.work_dir / "bin" / "idroid-run.sh",
+        ikernel_path=staged.ikernel_path,
+        root_dir=staged.root_dir,
+        work_dir=staged.work_dir,
+        guest_workspace=staged.guest_workspace,
+        proxy_env=staged.proxy_env,
+        extra_xcodebuild_flags=extra_xcodebuild_flags,
+    )
+    set_github_output("root", str(staged.root_dir))
+    set_github_output("ikernel", str(staged.ikernel_path))
+    set_github_output("runner", str(runner_script))
+    set_github_output("guest-workspace", staged.guest_workspace)
+
+    # 6. Execute user guest command when provided.
+    if command:
+        exit_code = run_guest_command(
+            ikernel_path=staged.ikernel_path,
+            root_dir=staged.root_dir,
+            work_dir=staged.work_dir,
+            command=command,
+            timeout_minutes=timeout_minutes,
+            guest_workspace=staged.guest_workspace,
+            proxy_env=staged.proxy_env,
+            extra_xcodebuild_flags=extra_xcodebuild_flags,
+        )
+        if exit_code != 0:
+            return exit_code
+
+    # 7. Sign, package, and verify .ipa / .tipa / .deb on Linux when app-path is provided.
+    ipa_out = ""
+    if app_path:
+        resolved_app = resolve_app_path(app_path, host_workspace, staged.root_dir)
+        packaged = package_and_sign_app(
+            resolved_app,
+            output_path=ipa_output_path or None,
+            package_format=package_format,
+            signer=signer,
+            p12_base64=p12_base64,
+            p12_file=p12_file,
+            p12_password=p12_password,
+            mobileprovision_base64=mobileprovision_base64,
+            mobileprovision_file=mobileprovision_file,
+            entitlements_path=entitlements_path,
+            work_dir=staged.work_dir,
+        )
+        ipa_out = str(packaged)
+        print(f"[package_ipa] Packaged and verified artifact: {ipa_out}", flush=True)
+
+    set_github_output("ipa-path", ipa_out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

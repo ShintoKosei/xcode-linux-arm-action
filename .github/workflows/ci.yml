@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-arm64:
+    name: Verify ARM64 Linux (Zero Secrets)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pytest pyyaml
+
+      - name: Download and verify rcodesign (apple-codesign 0.29.0 aarch64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RCODESIGN_URL="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-aarch64-unknown-linux-musl.tar.gz"
+          RCODESIGN_SHA256="4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f"
+          WORK="/tmp/ci-tools"
+          mkdir -p "${WORK}/bin" "${WORK}/extract"
+          curl -fsSL --retry 3 --retry-delay 2 "${RCODESIGN_URL}" -o "${WORK}/apple-codesign.tar.gz"
+          echo "${RCODESIGN_SHA256}  ${WORK}/apple-codesign.tar.gz" | sha256sum -c -
+          tar -xzf "${WORK}/apple-codesign.tar.gz" -C "${WORK}/extract"
+          BIN_PATH="$(find "${WORK}/extract" -type f -name rcodesign | head -n 1)"
+          test -n "${BIN_PATH}"
+          install -m 0755 "${BIN_PATH}" "${WORK}/bin/rcodesign"
+          echo "${WORK}/bin" >> "${GITHUB_PATH}"
+          "${WORK}/bin/rcodesign" --version
+
+      - name: Validate Node, Bash, Python, and YAML syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check dist/*.mjs
+          bash -n tools/create-private-xcode-archive.sh src/build_idroid.sh
+          python3 -m py_compile src/*.py tests/*.py
+          python3 - <<'PY'
+          import pathlib, yaml
+          for pattern in ("action.yml", ".github/workflows/*.yml", "examples/*.yml"):
+              for path in sorted(pathlib.Path(".").glob(pattern)):
+                  data = yaml.safe_load(path.read_text(encoding="utf-8"))
+                  assert isinstance(data, dict), f"Invalid YAML object in {path}"
+                  print(f"YAML OK: {path}")
+          PY
+
+      - name: Run pytest suite (including live rcodesign & dist/post.mjs tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v rcodesign
+          pytest -v
+
+      - name: Build and verify upstream tiann/iDroid ARM64 Linux binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash src/build_idroid.sh --work-dir /tmp/idroid-ci --out-dir /tmp/idroid-ci/bin
+
+          for bin_name in ikernel fwprep; do
+            bin_path="/tmp/idroid-ci/bin/${bin_name}"
+            test -x "${bin_path}"
+            info="$(file "${bin_path}")"
+            echo "${info}"
+            echo "${info}" | grep -qiE "ELF 64-bit.*(ARM aarch64|aarch64)"
+            set +e
+            usage_out="$("${bin_path}" 2>&1)"
+            rc=$?
+            set -e
+            if [[ "${rc}" -ne 2 || "${usage_out}" != *"usage: ${bin_name}"* ]]; then
+              echo "Unexpected CLI check for ${bin_name} (rc=${rc}): ${usage_out}" >&2
+              exit 1
+            fi
+          done
+
+  xcodebuild-smoke:
+    name: Headless xcodebuild Smoke Test (SwiftUI -> Signed IPA)
+    runs-on: ubuntu-24.04-arm
+    needs: verify-arm64
+    if: ${{ vars.ENABLE_XCODE_SMOKE == 'true' }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile SmokeSwiftUIApp with xcodebuild in iDroid and sign IPA
+        id: smoke
+        uses: ./
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          free-disk-space: "true"
+          timeout-minutes: "60"
+          command: |
+            xcodebuild \
+              -project /work/workspace/tests/fixtures/SmokeSwiftUIApp/SmokeSwiftUIApp.xcodeproj \
+              -scheme SmokeSwiftUIApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/SmokeSwiftUIApp.app"
+          ipa-output-path: "dist/SmokeSwiftUIApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+
+      - name: Verify signed SmokeSwiftUIApp.ipa Payload and Mach-O signature
+        shell: bash
+        env:
+          IPA_PATH: ${{ steps.smoke.outputs.ipa-path }}
+        run: |
+          set -euo pipefail
+          test -f "${IPA_PATH}"
+          python3 - <<'PY'
+          import os, struct, zipfile
+          ipa_path = os.environ["IPA_PATH"]
+          with zipfile.ZipFile(ipa_path, "r") as zf:
+              names = zf.namelist()
+              assert any(n.startswith("Payload/SmokeSwiftUIApp.app/") for n in names), names
+              exe = zf.read("Payload/SmokeSwiftUIApp.app/SmokeSwiftUIApp")
+          magic, _, _, _, ncmds = struct.unpack_from("<IiiII", exe, 0)
+          assert magic == 0xFEEDFACF, f"Expected MH_MAGIC_64, got {hex(magic)}"
+          offset = 32
+          found_sig = False
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", exe, offset)
+              if cmd == 0x1D:
+                  found_sig = True
+                  break
+              offset += cmdsize
+          assert found_sig, "Missing LC_CODE_SIGNATURE (0x1d) in packaged Mach-O binary"
+          print(f"Verified signed ARM64 Mach-O inside {ipa_path}")
+          PY
+
+      - name: Upload SmokeSwiftUIApp.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-swiftui-ipa
+          path: ${{ steps.smoke.outputs.ipa-path }}
+          if-no-files-found: error

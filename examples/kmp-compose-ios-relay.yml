@@ -1,0 +1,140 @@
+# 2-Job Zero-Mac-Runner Relay: Kotlin Multiplatform / Compose Multiplatform -> iOS .ipa
+#
+# Job 1 (ubuntu-24.04 x86_64):
+#   Compiles and links the KMP / Compose Multiplatform `iosArm64` `.framework` natively
+#   on Linux x86_64 using `macos-cross-action` + LLVM 18 ld64.lld at full JVM/Gradle speed.
+#   Running Gradle/JVM on Linux avoids Apple Silicon MAP_JIT APRR traps (`SIGILL`) inside
+#   Neoverse-N2 `ikernel`.
+#
+# Job 2 (ubuntu-24.04-arm aarch64):
+#   Downloads the pre-linked `.framework`, compiles the Swift/SwiftUI iOS wrapper target
+#   via headless `xcodebuild` inside `iDroid`, and signs/packages the final `.ipa` on
+#   Linux with `rcodesign`.
+#
+# Required repository secrets:
+#   - APPLE_SDK_ARCHIVE_URL    : Private URL to your archive containing MacOSX.sdk + iPhoneOS.sdk
+#   - APPLE_SDK_ARCHIVE_SHA256 : Expected SHA-256 of the SDK archive
+#   - XCODE_ARCHIVE_URL        : Private URL to your slim Xcode .tar.zst (built via tools/create-private-xcode-archive.sh)
+#   - XCODE_ARCHIVE_SHA256     : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS    : Optional HTTP auth headers (e.g. "Authorization: Bearer ...")
+#   - IOS_P12_BASE64           : Optional base64-encoded Apple signing certificate (.p12); omit for ad-hoc signing
+#   - IOS_P12_PASSWORD         : Optional password for the .p12 certificate
+#   - IOS_MOBILEPROVISION_BASE64 : Optional base64-encoded .mobileprovision profile
+
+name: KMP Compose Multiplatform iOS IPA (Zero-Mac Relay)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-kmp-ios-framework:
+    name: Build KMP iosArm64 Framework (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Setup Apple SDKs and LLVM cross-linker
+        uses: <owner>/macos-cross-action/actions/setup@v1
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}
+          sdk-archive-sha256: ${{ secrets.APPLE_SDK_ARCHIVE_SHA256 }}
+
+      - name: Unlock Kotlin/Native Linux ios_arm64 target
+        id: kn
+        uses: <owner>/macos-cross-action/actions/setup-kotlin-native@v1
+        with:
+          kotlin-version: "2.5.0"
+          compose-version: "1.11.0"
+          targets: "ios_arm64"
+
+      - name: Compile and link iosArm64 Release framework on Linux
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+        run: |
+          set -euo pipefail
+          test -n "${IPHONEOS_SDKROOT:-${SDKROOT:-}}"
+          chmod +x ./gradlew
+          ./gradlew ${KMP_MACOS_GRADLE_ARGS} :composeApp:linkReleaseFrameworkIosArm64
+
+      - name: Upload pre-linked ComposeApp.framework
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmp-ios-arm64-framework
+          path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp.framework
+          if-no-files-found: error
+          retention-days: 1
+
+  package-ios-ipa:
+    name: Build & Sign iOS IPA (Linux ARM64 iDroid)
+    needs: build-kmp-ios-framework
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download pre-linked ComposeApp.framework
+        uses: actions/download-artifact@v4
+        with:
+          name: kmp-ios-arm64-framework
+          path: composeApp/build/bin/iosArm64/releaseFramework/ComposeApp.framework
+
+      - name: Build iosApp.xcodeproj in iDroid and sign .ipa on Linux
+        id: ios
+        uses: <owner>/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          free-disk-space: "true"
+          timeout-minutes: "60"
+          # Ensure your Xcode "Compile Kotlin Framework" Run Script phase exits early
+          # when SKIP_GRADLE_BUILD=YES so xcodebuild links the pre-built framework from Job 1
+          # instead of launching a JVM inside ikernel.
+          command: |
+            xcodebuild \
+              -project /work/workspace/iosApp/iosApp.xcodeproj \
+              -scheme iosApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              SKIP_GRADLE_BUILD=YES \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/iosApp.app"
+          ipa-output-path: "dist/iosApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Upload signed iOS .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-app-ipa
+          path: ${{ steps.ios.outputs.ipa-path }}
+          if-no-files-found: error

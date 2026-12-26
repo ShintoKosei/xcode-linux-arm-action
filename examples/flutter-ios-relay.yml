@@ -1,0 +1,129 @@
+# 2-Job Zero-Mac-Runner Relay: Flutter iOS Build & Linux rcodesign Packaging
+#
+# Job 1 (ubuntu-24.04):
+#   Resolves Dart/Pub packages (`flutter pub get`), runs code generation, and builds
+#   Flutter asset bundles natively on Linux so the ARM64 iDroid job avoids redundant
+#   network and JIT-heavy Dart tooling overhead inside `ikernel`.
+#
+# Job 2 (ubuntu-24.04-arm):
+#   Downloads the prepared Flutter artifacts, runs headless `xcodebuild` inside `iDroid`
+#   with `CODE_SIGNING_ALLOWED=NO` (building `Runner.xcworkspace` / `Runner.xcodeproj`
+#   and archiving `Runner.app`), and signs/packages `Runner.ipa` on Linux with `rcodesign`.
+#
+# Required repository secrets:
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers for your private bucket
+#   - IOS_P12_BASE64             : Optional base64-encoded signing .p12 (omit for ad-hoc)
+#   - IOS_P12_PASSWORD           : Optional .p12 password
+#   - IOS_MOBILEPROVISION_BASE64 : Optional base64-encoded .mobileprovision profile
+
+name: Flutter iOS IPA (Zero-Mac Relay)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-flutter-assets:
+    name: Resolve Pub & Prepare Flutter Bundle (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter SDK (Linux)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve Dart packages and build release Flutter assets
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter build bundle --release
+
+      - name: Upload prepared Flutter artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-linux-prep
+          path: |
+            .dart_tool/package_config.json
+            build/flutter_assets
+            ios/Flutter/Generated.xcconfig
+          if-no-files-found: warn
+          retention-days: 1
+
+  build-flutter-ios-ipa:
+    name: Archive Runner.app in iDroid & Sign .ipa (Linux ARM64)
+    needs: prepare-flutter-assets
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download prepared Flutter artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: flutter-linux-prep
+          path: .
+
+      - name: Build Flutter iOS Runner.app in iDroid and sign .ipa on Linux
+        id: flutter_ios
+        uses: <owner>/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          free-disk-space: "true"
+          timeout-minutes: "60"
+          # If a macOS-hosted Flutter SDK is staged inside your guest rootfs (e.g. /opt/flutter),
+          # you may run `flutter build ios --release --no-codesign` before `xcodebuild` below.
+          # Otherwise point `xcodebuild` at your Runner.xcworkspace (or Runner.xcodeproj) with
+          # pre-staged App.framework / Flutter.framework.
+          command: |
+            if [ -x /opt/flutter/bin/flutter ]; then
+              /opt/flutter/bin/flutter build ios --release --no-codesign --no-pub
+            fi
+            if [ -d /work/workspace/ios/Runner.xcworkspace ]; then
+              XC_TARGET="-workspace /work/workspace/ios/Runner.xcworkspace"
+            else
+              XC_TARGET="-project /work/workspace/ios/Runner.xcodeproj"
+            fi
+            xcodebuild \
+              ${XC_TARGET} \
+              -scheme Runner \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/Runner.app"
+          ipa-output-path: "dist/Runner.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Upload signed Flutter .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-ios-ipa
+          path: ${{ steps.flutter_ios.outputs.ipa-path }}
+          if-no-files-found: error

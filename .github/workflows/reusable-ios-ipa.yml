@@ -1,0 +1,293 @@
+name: Reusable iOS IPA Build (Linux ARM64)
+
+on:
+  workflow_call:
+    inputs:
+      accept-apple-license:
+        description: "Must be true to confirm acceptance of Apple macOS and Xcode Software License Agreements."
+        type: boolean
+        required: true
+        default: false
+      toolchain-mode:
+        description: "Xcode provisioning mode: 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies)."
+        type: string
+        required: false
+        default: "url"
+      xcode-version:
+        description: "Optional Xcode version selector when toolchain-mode is 'xcfetch' (e.g. '16.2')."
+        type: string
+        required: false
+        default: ""
+      ipsw-url:
+        description: "Optional override URL for Apple's official macOS Restore .ipsw."
+        type: string
+        required: false
+        default: ""
+      project:
+        description: "Relative path to the .xcodeproj inside the repository (mutually exclusive with workspace)."
+        type: string
+        required: false
+        default: ""
+      workspace:
+        description: "Relative path to the .xcworkspace inside the repository (mutually exclusive with project)."
+        type: string
+        required: false
+        default: ""
+      scheme:
+        description: "Xcode scheme name to build."
+        type: string
+        required: true
+      configuration:
+        description: "Xcode build configuration (e.g. Release or Debug)."
+        type: string
+        required: false
+        default: "Release"
+      derived-data-path:
+        description: "Relative path inside the workspace for xcodebuild -derivedDataPath."
+        type: string
+        required: false
+        default: ".build/DerivedData"
+      extra-xcodebuild-args:
+        description: "Optional extra arguments appended to the xcodebuild command."
+        type: string
+        required: false
+        default: ""
+      app-path:
+        description: "Optional path to the compiled .app bundle. Defaults to <derived-data-path>/Build/Products/<configuration>-iphoneos/<scheme>.app."
+        type: string
+        required: false
+        default: ""
+      ipa-output-path:
+        description: "Output path for the packaged .ipa, .tipa, or .deb artifact."
+        type: string
+        required: false
+        default: "dist/app.ipa"
+      package-format:
+        description: "Output package format: 'ipa', 'tipa', or 'deb'."
+        type: string
+        required: false
+        default: "ipa"
+      signer:
+        description: "Linux code signing backend: 'rcodesign', 'ldid', or 'none'."
+        type: string
+        required: false
+        default: "rcodesign"
+      entitlements-path:
+        description: "Optional path to an entitlements plist file for signing."
+        type: string
+        required: false
+        default: ""
+      prepare-swiftpm:
+        description: "Pre-resolve SwiftPM packages on the Linux ARM64 host into /work/SourcePackages before xcodebuild."
+        type: boolean
+        required: false
+        default: false
+      swiftpm-project-dir:
+        description: "Project directory containing Package.swift or .xcodeproj for host-side SwiftPM pre-resolution."
+        type: string
+        required: false
+        default: "."
+      free-disk-space:
+        description: "Reclaim runner disk space before staging iDroid and Xcode."
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        description: "Maximum duration in minutes for guest xcodebuild execution."
+        type: number
+        required: false
+        default: 60
+      work-dir:
+        description: "Working directory on the Linux host for staging iDroid and temporary files."
+        type: string
+        required: false
+        default: "/tmp/idroid-work"
+      artifact-name:
+        description: "Artifact name used when upload-artifact is true."
+        type: string
+        required: false
+        default: "ios-ipa"
+      upload-artifact:
+        description: "Upload the resulting packaged artifact with actions/upload-artifact@v4."
+        type: boolean
+        required: false
+        default: true
+      checkout-ref:
+        description: "Optional git ref of the caller repository to check out."
+        type: string
+        required: false
+        default: ""
+
+    secrets:
+      XCODE_ARCHIVE_URL:
+        description: "Private URL to a slim Xcode .tar.zst archive (toolchain-mode: 'url')."
+        required: false
+      XCODE_ARCHIVE_SHA256:
+        description: "Optional SHA-256 hex digest for XCODE_ARCHIVE_URL."
+        required: false
+      XCODE_ARCHIVE_HEADERS:
+        description: "Optional newline-separated HTTP headers for XCODE_ARCHIVE_URL."
+        required: false
+      XCFETCH_COOKIES_B64:
+        description: "Base64-encoded xcfetch cookies.json payload (toolchain-mode: 'xcfetch')."
+        required: false
+      P12_BASE64:
+        description: "Optional base64-encoded PKCS#12 (.p12) signing certificate."
+        required: false
+      P12_PASSWORD:
+        description: "Optional password for the .p12 signing certificate."
+        required: false
+      MOBILEPROVISION_BASE64:
+        description: "Optional base64-encoded .mobileprovision provisioning profile."
+        required: false
+
+    outputs:
+      ipa-path:
+        description: "Path to the built and signed .ipa, .tipa, or .deb artifact."
+        value: ${{ jobs.build-ios-ipa.outputs.ipa-path }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-ipa:
+    name: Build & Sign iOS IPA on ubuntu-24.04-arm
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    outputs:
+      ipa-path: ${{ steps.xcode.outputs.ipa-path }}
+
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout-ref }}
+
+      - name: Prepare action reference and headless xcodebuild command
+        id: prep
+        shell: bash
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          INPUT_PROJECT: ${{ inputs.project }}
+          INPUT_WORKSPACE: ${{ inputs.workspace }}
+          INPUT_SCHEME: ${{ inputs.scheme }}
+          INPUT_CONFIGURATION: ${{ inputs.configuration }}
+          INPUT_DERIVED_DATA_PATH: ${{ inputs.derived-data-path }}
+          INPUT_EXTRA_ARGS: ${{ inputs.extra-xcodebuild-args }}
+          INPUT_APP_PATH: ${{ inputs.app-path }}
+          INPUT_PREPARE_SWIFTPM: ${{ inputs.prepare-swiftpm }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shlex
+          import sys
+
+          workflow_ref = os.environ.get("WORKFLOW_REF", "")
+          if "/.github/workflows/" not in workflow_ref or "@" not in workflow_ref:
+              sys.exit(f"Unable to parse action repository from github.workflow_ref: {workflow_ref!r}")
+
+          repo_part, ref_part = workflow_ref.rsplit("@", 1)
+          action_repo = repo_part.split("/.github/workflows/", 1)[0]
+          action_ref = ref_part
+
+          project = os.environ.get("INPUT_PROJECT", "").strip()
+          workspace = os.environ.get("INPUT_WORKSPACE", "").strip()
+          scheme = os.environ.get("INPUT_SCHEME", "").strip()
+          configuration = os.environ.get("INPUT_CONFIGURATION", "Release").strip() or "Release"
+          derived_data = os.environ.get("INPUT_DERIVED_DATA_PATH", ".build/DerivedData").strip().lstrip("/")
+          extra_args = os.environ.get("INPUT_EXTRA_ARGS", "").strip()
+          app_path = os.environ.get("INPUT_APP_PATH", "").strip()
+          prepare_swiftpm = os.environ.get("INPUT_PREPARE_SWIFTPM", "false").lower() == "true"
+
+          if bool(project) == bool(workspace):
+              sys.exit("Specify exactly one of 'project' (.xcodeproj) or 'workspace' (.xcworkspace).")
+
+          argv = ["xcodebuild"]
+          if workspace:
+              argv.extend(["-workspace", f"/work/workspace/{workspace.lstrip('/')}"])
+          else:
+              argv.extend(["-project", f"/work/workspace/{project.lstrip('/')}"])
+
+          argv.extend([
+              "-scheme", scheme,
+              "-configuration", configuration,
+              "-sdk", "iphoneos",
+              "-destination", "generic/platform=iOS",
+              "-derivedDataPath", f"/work/workspace/{derived_data}",
+          ])
+
+          if prepare_swiftpm:
+              argv.extend([
+                  "-clonedSourcePackagesDirPath", "/work/SourcePackages",
+                  "-disableAutomaticPackageResolution",
+                  "-skipPackageUpdates",
+              ])
+
+          argv.extend([
+              "-skipMacroValidation",
+              "-skipPackagePluginValidation",
+              "CODE_SIGNING_ALLOWED=NO",
+              "CODE_SIGNING_REQUIRED=NO",
+              "CODE_SIGN_IDENTITY=",
+          ])
+
+          if extra_args:
+              argv.extend(shlex.split(extra_args))
+
+          argv.append("build")
+          command = " ".join(shlex.quote(arg) for arg in argv)
+
+          if not app_path:
+              app_path = f"{derived_data}/Build/Products/{configuration}-iphoneos/{scheme}.app"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"action_repo={action_repo}\n")
+              fh.write(f"action_ref={action_ref}\n")
+              fh.write(f"app_path={app_path}\n")
+              fh.write("command<<EOF_XCODEBUILD_CMD\n")
+              fh.write(f"{command}\n")
+              fh.write("EOF_XCODEBUILD_CMD\n")
+          PY
+
+      - name: Checkout xcode-linux-arm-action
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.prep.outputs.action_repo }}
+          ref: ${{ steps.prep.outputs.action_ref }}
+          path: .github/_xcode-linux-arm-action
+          persist-credentials: false
+
+      - name: Build iOS app inside iDroid and sign/package on Linux
+        id: xcode
+        uses: ./.github/_xcode-linux-arm-action
+        with:
+          accept-apple-license: ${{ inputs.accept-apple-license }}
+          toolchain-mode: ${{ inputs.toolchain-mode }}
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
+          xcode-version: ${{ inputs.xcode-version }}
+          ipsw-url: ${{ inputs.ipsw-url }}
+          free-disk-space: ${{ inputs.free-disk-space }}
+          prepare-swiftpm: ${{ inputs.prepare-swiftpm }}
+          swiftpm-project-dir: ${{ inputs.swiftpm-project-dir }}
+          command: ${{ steps.prep.outputs.command }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          work-dir: ${{ inputs.work-dir }}
+          app-path: ${{ steps.prep.outputs.app_path }}
+          ipa-output-path: ${{ inputs.ipa-output-path }}
+          package-format: ${{ inputs.package-format }}
+          signer: ${{ inputs.signer }}
+          p12-base64: ${{ secrets.P12_BASE64 }}
+          p12-password: ${{ secrets.P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.MOBILEPROVISION_BASE64 }}
+          entitlements-path: ${{ inputs.entitlements-path }}
+
+      - name: Upload packaged iOS artifact
+        if: ${{ inputs.upload-artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ steps.xcode.outputs.ipa-path }}
+          if-no-files-found: error
