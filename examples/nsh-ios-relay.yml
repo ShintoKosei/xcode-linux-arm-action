@@ -1,0 +1,157 @@
+# 2-Job Zero-Mac-Runner Relay: Native Shell (nsh.dev) iOS Build + Real iOS E2E Visual & Audio Test
+#
+# Job 1 (ubuntu-24.04):
+#   Builds the Native Shell (`nsh.dev` TSX + optional Rust `edition = "2024"` `nshm` modules)
+#   iOS payload natively on Linux using `ShintoKosei/macos-cross-action/actions/setup@v1`
+#   (`install-nsh: "true"`).
+#
+# Job 2 (ubuntu-24.04-arm):
+#   1. Compiles and signs the iOS `.ipa` inside `iDroid` (`ShintoKosei/xcode-linux-arm-action@v1`)
+#      and verifies pre-submission compliance (`audit-ipa: "true"`).
+#   2. Boots real iOS inside `iDroid` via `ShintoKosei/xcode-linux-arm-action/actions/boot-and-test@v1`
+#      (virtual Metal `--gpu-record`), installs the `.ipa`, runs declarative `panel.py` UI actions
+#      (`wait`, `shot`, `tap`, `listen`), asserts non-silent 16-bit PCM `.wav` audio, captures
+#      `os_log`, and uploads screenshots + audio + signed `.ipa` as CI artifacts!
+#
+# Required repository secrets:
+#   - APPLE_SDK_ARCHIVE_URL      : Private URL to your archive containing MacOSX.sdk + iPhoneOS.sdk
+#   - APPLE_SDK_ARCHIVE_SHA256   : Expected SHA-256 of the SDK archive
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers
+#   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64 : Optional signing credentials
+
+name: Native Shell (nsh.dev) iOS IPA & E2E Visual/Audio Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-nsh-ios-stage:
+    name: Build Native Shell TSX/Rust iOS Stage (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Setup Rust stable toolchain (edition 2024, aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Setup Apple SDKs and Native Shell CLI
+        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}
+          sdk-archive-sha256: ${{ secrets.APPLE_SDK_ARCHIVE_SHA256 }}
+          install-nsh: "true"
+
+      - name: Build Native Shell bundle & Rust nshm static library for iOS
+        run: |
+          set -euo pipefail
+          npm ci
+          nsh build --target ios --out dist-nsh-ios
+
+      - name: Upload Native Shell iOS build stage
+        uses: actions/upload-artifact@v7
+        with:
+          name: nsh-ios-stage
+          path: dist-nsh-ios
+          if-no-files-found: error
+          retention-days: 1
+
+  build-and-e2e-test-nsh-ios:
+    name: Build iOS IPA & Run Real iOS Screenshot/Audio E2E (Linux ARM64)
+    needs: build-nsh-ios-stage
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Native Shell iOS build stage
+        uses: actions/download-artifact@v8
+        with:
+          name: nsh-ios-stage
+          path: dist-nsh-ios
+
+      - name: Build & sign Native Shell iOS .ipa in iDroid
+        id: nsh_ios
+        uses: ShintoKosei/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
+          free-disk-space: "true"
+          timeout-minutes: "60"
+          command: |
+            xcodebuild \
+              -project /work/workspace/ios/NshApp.xcodeproj \
+              -scheme NshApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/NshApp.app"
+          ipa-output-path: "dist/NshApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          audit-ipa: "true"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Boot real iOS in iDroid for screenshot & PCM audio E2E verification
+        id: e2e
+        uses: ShintoKosei/xcode-linux-arm-action/actions/boot-and-test@v1
+        with:
+          accept-apple-license: "true"
+          system: "ios"
+          device-model: "iPhone14,7"
+          dynamic-island: "auto"
+          gpu-record: "true"
+          app-path: ${{ steps.nsh_ios.outputs.ipa-path }}
+          bundle-id: "org.example.nshapp"
+          cache-ikernel: "true"
+          verify-non-silent-audio: "true"
+          audio-rms-threshold: "0.002"
+          output-dir: "idroid-e2e-artifacts"
+          ui-script: |
+            wait 3
+            shot 01-launch.png
+            tap 195 420
+            wait 1
+            shot 02-after-tap.png
+            listen 2 03-audio-check.wav
+
+      - name: Upload signed .ipa, PNG screenshots, .wav audio, and os_log
+        uses: actions/upload-artifact@v7
+        with:
+          name: nsh-ios-ipa-and-e2e
+          path: |
+            ${{ steps.nsh_ios.outputs.ipa-path }}
+            idroid-e2e-artifacts
+          if-no-files-found: error

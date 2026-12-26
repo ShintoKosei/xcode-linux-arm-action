@@ -1,4 +1,4 @@
-# 2-Job Zero-Mac-Runner Relay: Flutter iOS Build & Linux rcodesign Packaging
+# 2-Job Zero-Mac-Runner Relay: Flutter iOS Build, Linux rcodesign Packaging & IPA Audit
 #
 # Job 1 (ubuntu-24.04):
 #   Resolves Dart/Pub packages (`flutter pub get`), runs code generation, and builds
@@ -6,9 +6,9 @@
 #   network and JIT-heavy Dart tooling overhead inside `ikernel`.
 #
 # Job 2 (ubuntu-24.04-arm):
-#   Downloads the prepared Flutter artifacts, runs headless `xcodebuild` inside `iDroid`
-#   with `CODE_SIGNING_ALLOWED=NO` (building `Runner.xcworkspace` / `Runner.xcodeproj`
-#   and archiving `Runner.app`), and signs/packages `Runner.ipa` on Linux with `rcodesign`.
+#   Downloads the prepared Flutter artifacts, optionally runs `prepare-cocoapods: "true"`
+#   natively on Linux ARM64, runs headless `xcodebuild` inside `iDroid` with
+#   `CODE_SIGNING_ALLOWED=NO`, signs `Runner.ipa` with `rcodesign`, and audits the `.ipa`.
 #
 # Required repository secrets:
 #   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
@@ -85,12 +85,11 @@ jobs:
           xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
           xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
           xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
           free-disk-space: "true"
           timeout-minutes: "60"
-          # If a macOS-hosted Flutter SDK is staged inside your guest rootfs (e.g. /opt/flutter),
-          # you may run `flutter build ios --release --no-codesign` before `xcodebuild` below.
-          # Otherwise point `xcodebuild` at your Runner.xcworkspace (or Runner.xcodeproj) with
-          # pre-staged App.framework / Flutter.framework.
+          # If your iOS project uses CocoaPods (`ios/Podfile`), you may also enable:
+          # prepare-cocoapods: "true"
           command: |
             if [ -x /opt/flutter/bin/flutter ]; then
               /opt/flutter/bin/flutter build ios --release --no-codesign --no-pub
@@ -117,6 +116,7 @@ jobs:
           ipa-output-path: "dist/Runner.ipa"
           package-format: "ipa"
           signer: "rcodesign"
+          audit-ipa: "true"
           p12-base64: ${{ secrets.IOS_P12_BASE64 }}
           p12-password: ${{ secrets.IOS_P12_PASSWORD }}
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}

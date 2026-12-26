@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import os
 import plistlib
 import shutil
 import struct
 import sys
+import tarfile
+import types
 import zipfile
 from pathlib import Path
 
@@ -28,6 +31,7 @@ from src.package_ipa import (
     bundle_app_to_deb,
     bundle_app_to_ipa,
     package_and_sign_app,
+    package_deb,
     verify_ipa_archive,
     verify_macho_binary,
     verify_sha256_file,
@@ -242,6 +246,20 @@ def test_ipa_and_tipa_bundling_mobileprovision_and_verification(tmp_path: Path) 
         verify_ipa_archive(unsigned_ipa, require_code_signature=True)
 
 
+def _parse_ar_members(raw: bytes) -> dict[str, bytes]:
+    assert raw.startswith(b"!<arch>\n")
+    pos = 8
+    members: dict[str, bytes] = {}
+    while pos + 60 <= len(raw):
+        header = raw[pos : pos + 60]
+        name = header[0:16].decode("ascii").strip().rstrip("/")
+        size = int(header[48:58].decode("ascii").strip())
+        pos += 60
+        members[name] = raw[pos : pos + size]
+        pos += size + (size % 2)
+    return members
+
+
 def test_deb_bundling_produces_valid_ar_archive(tmp_path: Path) -> None:
     app_dir = _create_test_app_bundle(tmp_path, signed=True)
     deb_path = bundle_app_to_deb(app_dir, tmp_path / "TestApp.deb")
@@ -250,6 +268,99 @@ def test_deb_bundling_produces_valid_ar_archive(tmp_path: Path) -> None:
     assert b"debian-binary" in raw
     assert b"control.tar.gz" in raw
     assert b"data.tar.gz" in raw
+
+
+@pytest.mark.parametrize(
+    "scheme,expected_arch,expected_data_prefix",
+    [
+        ("rootless", "Architecture: iphoneos-arm64", "./var/jb/Applications/TestApp.app/Info.plist"),
+        ("roothide", "Architecture: iphoneos-arm64e", "./Applications/TestApp.app/Info.plist"),
+        ("standard", "Architecture: iphoneos-arm", "./Applications/TestApp.app/Info.plist"),
+    ],
+)
+def test_deb_schemes_rootless_roothide_and_standard(
+    tmp_path: Path,
+    scheme: str,
+    expected_arch: str,
+    expected_data_prefix: str,
+) -> None:
+    app_dir = _create_test_app_bundle(tmp_path, signed=True)
+    deb_path = package_deb(app_dir, tmp_path / f"TestApp-{scheme}.deb", deb_scheme=scheme)
+    members = _parse_ar_members(deb_path.read_bytes())
+    assert members["debian-binary"] == b"2.0\n"
+
+    with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as ctf:
+        ctrl = ctf.extractfile("./control").read().decode("utf-8")
+        assert expected_arch in ctrl
+        if scheme == "roothide":
+            assert "scheme::roothide" in ctrl
+
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as dtf:
+        names = dtf.getnames()
+        assert expected_data_prefix in names
+
+    with pytest.raises(ValueError, match="Unsupported deb-scheme"):
+        package_deb(app_dir, tmp_path / "bad.deb", deb_scheme="unsupported")
+
+
+def test_package_and_sign_app_wires_audit_ipa_and_upload_testflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = _create_test_app_bundle(tmp_path, signed=True)
+    recorded: dict[str, object] = {}
+
+    fake_mod = types.ModuleType("src.ipa_audit_and_upload")
+
+    def fake_audit(ipa_path, *, mobileprovision_path=None, require_privacy_manifest=True, summary_path=None):
+        recorded["audit_ipa"] = str(ipa_path)
+        recorded["require_privacy_manifest"] = require_privacy_manifest
+        return {"passed": True, "errors": [], "warnings": [], "metadata": {}}
+
+    def fake_upload(ipa_path, *, key_id, issuer_id, private_key_input, work_dir=None, app_id="", platform_name="IOS"):
+        recorded["upload_ipa"] = str(ipa_path)
+        recorded["key_id"] = key_id
+        recorded["issuer_id"] = issuer_id
+        return {"uploaded": True, "build_upload_id": "up-1", "file_id": "f-1"}
+
+    fake_mod.audit_ipa_bundle = fake_audit
+    fake_mod.upload_ipa_to_testflight = fake_upload
+    monkeypatch.setitem(sys.modules, "src.ipa_audit_and_upload", fake_mod)
+
+    out_ipa = package_and_sign_app(
+        app_dir,
+        output_path=tmp_path / "Audited.ipa",
+        package_format="ipa",
+        signer="none",
+        audit_ipa=True,
+        upload_testflight=True,
+        asc_key_id="KEY123",
+        asc_issuer_id="ISSUER456",
+        asc_private_key="-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----",
+        work_dir=tmp_path / "work",
+        verify_signature=True,
+    )
+    assert recorded["audit_ipa"] == str(out_ipa)
+    assert recorded["upload_ipa"] == str(out_ipa)
+    assert recorded["key_id"] == "KEY123"
+    assert recorded["issuer_id"] == "ISSUER456"
+
+    # Audit failure must fail loudly before TestFlight upload.
+    fake_mod.audit_ipa_bundle = lambda *_a, **_kw: {
+        "passed": False,
+        "errors": ["Missing PrivacyInfo.xcprivacy"],
+        "warnings": [],
+        "metadata": {},
+    }
+    with pytest.raises(RuntimeError, match="Missing PrivacyInfo.xcprivacy"):
+        package_and_sign_app(
+            app_dir,
+            output_path=tmp_path / "FailAudit.ipa",
+            package_format="ipa",
+            signer="none",
+            audit_ipa=True,
+            work_dir=tmp_path / "work",
+            verify_signature=True,
+        )
 
 
 def test_rcodesign_pinned_sha256_constant_and_verification(tmp_path: Path) -> None:

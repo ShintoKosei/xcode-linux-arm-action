@@ -1,0 +1,121 @@
+name: "Headless Apple OS Boot & UI/Audio E2E Runner (iDroid)"
+author: "ShintoKosei"
+description: "Boot headless iOS/iPadOS/watchOS/tvOS/macOS via iDroid on ARM64 Linux for UI scripts, screenshots, and audio tests."
+branding:
+  icon: "smartphone"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of Apple OS Software License Agreements."
+    required: false
+    default: "false"
+  system:
+    description: "Target Apple OS profile: 'ios', 'ipados', 'watchos', 'tvos', or 'macos'."
+    required: false
+    default: "ios"
+  device-model:
+    description: "Optional Apple device model override (defaults: iPhone14,7, iPad13,18, Watch7,1, AppleTV14,1, MacBookAir10,1)."
+    required: false
+    default: ""
+  dynamic-island:
+    description: "Dynamic Island viewport mode: 'auto', 'always', or 'never'."
+    required: false
+    default: "auto"
+  ipsw-url:
+    description: "Optional explicit official Apple CDN Restore .ipsw URL for selective HTTP Range staging."
+    required: false
+    default: ""
+  app-path:
+    description: "Optional path to an .ipa archive or .app bundle to install and launch inside the guest OS."
+    required: false
+    default: ""
+  bundle-id:
+    description: "Optional bundle identifier to launch (auto-detected from app-path Info.plist when omitted)."
+    required: false
+    default: ""
+  app-groups:
+    description: "Optional comma-separated App Group identifiers (e.g. group.com.example.shared) passed via --app-group."
+    required: false
+    default: ""
+  gpu-record:
+    description: "Enable iDroid --gpu-record virtual Metal command stubbing on headless cloud runners."
+    required: false
+    default: "true"
+  gps-lat:
+    description: "Optional simulated GPS latitude injected via panel.py before running ui-script."
+    required: false
+    default: ""
+  gps-lon:
+    description: "Optional simulated GPS longitude injected via panel.py before running ui-script."
+    required: false
+    default: ""
+  clipboard-text:
+    description: "Optional clipboard text injected via panel.py before running ui-script."
+    required: false
+    default: ""
+  ui-script:
+    description: "Multiline declarative UI actions: tap, swipe, hold, key, crown, wait, shot, listen."
+    required: false
+    default: ""
+  verify-non-silent-audio:
+    description: "Fail the run if recorded .wav audio RMS energy falls below audio-rms-threshold."
+    required: false
+    default: "false"
+  audio-rms-threshold:
+    description: "Minimum normalized 16-bit PCM RMS threshold (0.0-1.0) required when verify-non-silent-audio is true."
+    required: false
+    default: "0.002"
+  dsym-path:
+    description: "Optional path to a .dSYM bundle, .dSYM.zip, or DWARF file for crash symbolication."
+    required: false
+    default: ""
+  output-dir:
+    description: "Host directory where captured PNG screenshots, .wav audio files, and os_log logs are saved."
+    required: false
+    default: "idroid-test-artifacts"
+  cache-ikernel:
+    description: "Reuse cached GPL-3.0 ikernel/fwprep host binaries when available."
+    required: false
+    default: "true"
+  ikernel-cache-dir:
+    description: "Optional host directory storing cached ikernel and fwprep binaries."
+    required: false
+    default: ""
+  rootfs-cache-read-url:
+    description: "Optional private URL to restore a pre-staged .tar.zst runtime rootfs snapshot."
+    required: false
+    default: ""
+  rootfs-cache-write-url:
+    description: "Optional private presigned PUT URL to upload a newly staged .tar.zst runtime rootfs snapshot."
+    required: false
+    default: ""
+  rootfs-cache-headers:
+    description: "Optional newline-separated HTTP headers (Header: Value) for private rootfs cache URLs."
+    required: false
+    default: ""
+  timeout-minutes:
+    description: "Maximum execution time in minutes for the headless OS boot and UI test session."
+    required: false
+    default: "30"
+  work-dir:
+    description: "Working directory on native Linux ext4 for staging runtime rootfs and logs."
+    required: false
+    default: "/tmp/idroid-work"
+
+outputs:
+  screenshot-paths:
+    description: "Newline-separated paths to PNG screenshots captured during ui-script."
+  audio-path:
+    description: "Path to the latest captured .wav audio file (if listen was used)."
+  os-log-path:
+    description: "Path to the captured guest OS_ACTIVITY_DT_MODE=1 os_log output."
+  crash-detected:
+    description: "'true' if a guest application crash was detected, otherwise 'false'."
+  symbolicated-summary:
+    description: "Markdown crash symbolication summary when a guest crash is detected."
+
+runs:
+  using: "node24"
+  main: "../../dist/boot-and-test-main.mjs"
+  post: "../../dist/post.mjs"

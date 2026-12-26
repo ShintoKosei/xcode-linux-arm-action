@@ -1,0 +1,76 @@
+name: "Apple ARM64 Test Binary Runner on Linux (iDroid)"
+author: "ShintoKosei"
+description: "Run cross-compiled ARM64 macOS/iOS unit-test binaries in headless iDroid on ARM64 Linux with zero Xcode secrets."
+branding:
+  icon: "play-circle"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of Apple OS Software License Agreements."
+    required: false
+    default: "false"
+  binary-path:
+    description: "Path to cross-compiled ARM64 macOS or iOS executable/test binary (Rust, Kotlin/Native, Go, C++, Swift)."
+    required: true
+  binary-args:
+    description: "Optional arguments passed to the guest test binary."
+    required: false
+    default: ""
+  env-vars:
+    description: "Optional newline-separated KEY=VALUE environment variables passed to the guest binary."
+    required: false
+    default: ""
+  dsym-path:
+    description: "Optional path to a .dSYM bundle, .dSYM.zip, or DWARF file for crash symbolication."
+    required: false
+    default: ""
+  system:
+    description: "Target Apple runtime OS: 'macos' or 'ios'."
+    required: false
+    default: "macos"
+  ipsw-url:
+    description: "Optional explicit official Apple CDN Restore .ipsw URL for selective HTTP Range staging."
+    required: false
+    default: ""
+  cache-ikernel:
+    description: "Reuse cached GPL-3.0 ikernel/fwprep host binaries when available."
+    required: false
+    default: "true"
+  ikernel-cache-dir:
+    description: "Optional host directory storing cached ikernel and fwprep binaries."
+    required: false
+    default: ""
+  rootfs-cache-read-url:
+    description: "Optional private URL to restore a pre-staged .tar.zst runtime rootfs snapshot."
+    required: false
+    default: ""
+  rootfs-cache-write-url:
+    description: "Optional private presigned PUT URL to upload a newly staged .tar.zst runtime rootfs snapshot."
+    required: false
+    default: ""
+  rootfs-cache-headers:
+    description: "Optional newline-separated HTTP headers (Header: Value) for private rootfs cache URLs."
+    required: false
+    default: ""
+  timeout-minutes:
+    description: "Maximum execution time in minutes for the guest test binary."
+    required: false
+    default: "15"
+  work-dir:
+    description: "Working directory on native Linux ext4 for staging runtime rootfs and logs."
+    required: false
+    default: "/tmp/idroid-work"
+
+outputs:
+  exit-code:
+    description: "Exit code returned by the guest ARM64 binary."
+  log-path:
+    description: "Path to the captured guest execution log file."
+  symbolicated-summary:
+    description: "Markdown crash symbolication summary when a crash or non-zero exit is detected."
+
+runs:
+  using: "node24"
+  main: "../../dist/test-binary-main.mjs"
+  post: "../../dist/post.mjs"

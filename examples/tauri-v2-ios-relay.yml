@@ -1,0 +1,142 @@
+# 2-Job Zero-Mac-Runner Relay: Tauri v2 iOS (Rust edition 2024 + XcodeGen 2.49.1 -> iDroid -> .ipa)
+#
+# Job 1 (ubuntu-24.04):
+#   Builds the web frontend (Node 24) and cross-compiles the Rust (`edition = "2024"`)
+#   static library for `aarch64-apple-ios` natively on Linux using `dtolnay/rust-toolchain@stable`
+#   and `ShintoKosei/macos-cross-action/actions/setup@v1` (with `iPhoneOS.sdk`).
+#
+# Job 2 (ubuntu-24.04-arm):
+#   Downloads the compiled `aarch64-apple-ios` static library + frontend dist, generates
+#   the Xcode project natively on the Linux ARM64 host via `prepare-xcodegen: "true"`
+#   (`xcodegen-version: "2.49.1"`), builds via headless `xcodebuild` inside `iDroid`,
+#   signs with `rcodesign`, and audits the resulting `.ipa`.
+#
+# Required repository secrets:
+#   - APPLE_SDK_ARCHIVE_URL      : Private URL to your archive containing MacOSX.sdk + iPhoneOS.sdk
+#   - APPLE_SDK_ARCHIVE_SHA256   : Expected SHA-256 of the SDK archive
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers
+#   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64 : Optional signing credentials
+
+name: Tauri v2 iOS IPA (Zero-Mac Relay)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-tauri-rust-ios:
+    name: Build Frontend & Rust aarch64-apple-ios Lib (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24 & build web assets
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Build frontend bundle
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+
+      - name: Setup Rust stable toolchain (edition 2024, aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Setup Apple SDKs and LLVM cross-compiler
+        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}
+          sdk-archive-sha256: ${{ secrets.APPLE_SDK_ARCHIVE_SHA256 }}
+
+      - name: Cross-compile Tauri Rust staticlib for aarch64-apple-ios
+        env:
+          SDKROOT: ${{ env.IPHONEOS_SDKROOT }}
+        run: |
+          set -euo pipefail
+          test -n "${IPHONEOS_SDKROOT:-${SDKROOT:-}}"
+          cargo build --manifest-path src-tauri/Cargo.toml --release --target aarch64-apple-ios --lib
+
+      - name: Upload compiled Rust iOS artifacts and web dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: tauri-ios-rust-stage
+          path: |
+            dist
+            src-tauri/target/aarch64-apple-ios/release/lib*.a
+          if-no-files-found: error
+          retention-days: 1
+
+  package-tauri-ios-ipa:
+    name: Host XcodeGen 2.49.1 + iDroid xcodebuild + rcodesign (Linux ARM64)
+    needs: build-tauri-rust-ios
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Rust iOS staticlib & frontend dist
+        uses: actions/download-artifact@v8
+        with:
+          name: tauri-ios-rust-stage
+          path: .
+
+      - name: Generate Xcode project with XcodeGen 2.49.1, build in iDroid, and sign .ipa
+        id: tauri_ios
+        uses: ShintoKosei/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
+          free-disk-space: "true"
+          prepare-xcodegen: "true"
+          xcodegen-version: "2.49.1"
+          timeout-minutes: "60"
+          command: |
+            xcodebuild \
+              -project /work/workspace/src-tauri/gen/apple/MyTauriApp.xcodeproj \
+              -scheme MyTauriApp_iOS \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              SKIP_TAURI_CARGO_BUILD=1 \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/MyTauriApp.app"
+          ipa-output-path: "dist/MyTauriApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          audit-ipa: "true"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Upload signed Tauri v2 iOS .ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: tauri-v2-ios-ipa
+          path: ${{ steps.tauri_ios.outputs.ipa-path }}
+          if-no-files-found: error

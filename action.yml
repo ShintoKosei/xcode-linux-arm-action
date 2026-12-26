@@ -1,6 +1,6 @@
 name: "Xcode Headless iOS Builder on ARM64 Linux (iDroid)"
 author: "ShintoKosei"
-description: "Run headless Apple xcodebuild via iDroid on ubuntu-24.04-arm Linux runners and sign/package .ipa bundles with rcodesign."
+description: "Run headless Apple xcodebuild, multi-OS iDroid E2E UI/unit tests, IPA signing & TestFlight upload on ARM64 Linux."
 branding:
   icon: "smartphone"
   color: "purple"
@@ -38,6 +38,26 @@ inputs:
     description: "Optional override URL for Apple's official macOS Restore .ipsw used for selective HTTP Range staging."
     required: false
     default: ""
+  cache-ikernel:
+    description: "Reuse and persist compiled GPL-3.0 ARM64 Linux ikernel and fwprep binaries across runs."
+    required: false
+    default: "true"
+  ikernel-cache-dir:
+    description: "Optional persistent directory for cached ikernel and fwprep binaries (defaults to RUNNER_TOOL_CACHE)."
+    required: false
+    default: ""
+  rootfs-cache-read-url:
+    description: "Optional private presigned URL to stream-restore a pre-unpacked zstd macOS base rootfs snapshot."
+    required: false
+    default: ""
+  rootfs-cache-write-url:
+    description: "Optional private presigned HTTP PUT URL to upload a zstd macOS base rootfs snapshot after cold unpack."
+    required: false
+    default: ""
+  rootfs-cache-headers:
+    description: "Optional newline-separated HTTP headers (Header: Value) sent with rootfs-cache-read-url / write-url."
+    required: false
+    default: ""
   free-disk-space:
     description: "Reclaim runner disk space (/usr/share/dotnet, /usr/local/lib/android, /opt/ghc, CodeQL) before staging."
     required: false
@@ -50,6 +70,18 @@ inputs:
     description: "Project directory containing Package.swift or .xcodeproj for host-side SwiftPM pre-resolution."
     required: false
     default: "."
+  prepare-cocoapods:
+    description: "Run bundle exec pod install or pod install natively on the Linux ARM64 host before launching ikernel."
+    required: false
+    default: "false"
+  prepare-xcodegen:
+    description: "Run Linux ARM64 xcodegen generate on project.yml natively on the host before launching ikernel."
+    required: false
+    default: "false"
+  xcodegen-version:
+    description: "XcodeGen release version used when prepare-xcodegen is enabled."
+    required: false
+    default: "2.49.1"
   command:
     description: "Shell command executed inside the headless iDroid guest environment."
     required: false
@@ -100,6 +132,34 @@ inputs:
     default: ""
   entitlements-path:
     description: "Optional path to an entitlements plist file for signing."
+    required: false
+    default: ""
+  deb-scheme:
+    description: "Debian package layout scheme when package-format is 'deb': 'rootless' (/var/jb/Applications), 'roothide', or 'standard' (/Applications)."
+    required: false
+    default: "rootless"
+  audit-ipa:
+    description: "Run App Store pre-submission IPA audit (Info.plist, PrivacyInfo.xcprivacy, icon, appex IDs, entitlements)."
+    required: false
+    default: "true"
+  dsym-path:
+    description: "Optional path to a .dSYM bundle or directory used to symbolicate guest crash backtraces."
+    required: false
+    default: ""
+  upload-testflight:
+    description: "Upload the packaged .ipa directly to App Store Connect / TestFlight from Linux."
+    required: false
+    default: "false"
+  asc-key-id:
+    description: "App Store Connect API key ID required when upload-testflight is 'true'."
+    required: false
+    default: ""
+  asc-issuer-id:
+    description: "App Store Connect API issuer UUID required when upload-testflight is 'true'."
+    required: false
+    default: ""
+  asc-private-key:
+    description: "App Store Connect API .p8 private key (raw PEM, base64, or file path) for TestFlight upload."
     required: false
     default: ""
 

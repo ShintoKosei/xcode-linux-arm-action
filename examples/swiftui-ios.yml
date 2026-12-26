@@ -1,4 +1,4 @@
-# Single-Job SwiftUI iOS Build on Linux ARM64 with Host SwiftPM Pre-Staging
+# Single-Job SwiftUI iOS Build on Linux ARM64 with Host SwiftPM Pre-Staging & IPA Audit
 #
 # Uses `prepare-swiftpm: "true"` to resolve Swift Package Manager dependencies and binary
 # `.xcframework` artifacts natively on the Linux ARM64 host into `/work/SourcePackages`
@@ -14,10 +14,11 @@
 #   Set `toolchain-mode: "xcfetch"`, `xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}`,
 #   and `xcode-version: "16.2"`.
 #
-# Optional signing secrets (omit for ad-hoc signing via rcodesign):
+# Optional signing & TestFlight secrets (omit signing secrets for ad-hoc signing via rcodesign):
 #   - IOS_P12_BASE64             : Base64-encoded Apple Developer / Distribution .p12
 #   - IOS_P12_PASSWORD           : Password for the .p12
 #   - IOS_MOBILEPROVISION_BASE64 : Base64-encoded .mobileprovision profile
+#   - ASC_KEY_ID / ASC_ISSUER_ID / ASC_PRIVATE_KEY : Optional App Store Connect API key for TestFlight upload
 
 name: SwiftUI iOS IPA (Linux ARM64)
 
@@ -32,14 +33,14 @@ permissions:
 
 jobs:
   build-swiftui-ipa:
-    name: Build & Sign SwiftUI iOS IPA
+    name: Build, Sign & Audit SwiftUI iOS IPA
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build SwiftUI app in iDroid and sign .ipa with rcodesign
+      - name: Build SwiftUI app in iDroid, sign with rcodesign, and run IPA preflight audit
         id: build
         uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
@@ -52,6 +53,7 @@ jobs:
           # toolchain-mode: "xcfetch"
           # xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
           # xcode-version: "16.2"
+          cache-ikernel: "true"
           free-disk-space: "true"
           prepare-swiftpm: "true"
           swiftpm-project-dir: "."
@@ -77,10 +79,15 @@ jobs:
           ipa-output-path: "dist/MyApp.ipa"
           package-format: "ipa"
           signer: "rcodesign"
+          audit-ipa: "true"
           p12-base64: ${{ secrets.IOS_P12_BASE64 }}
           p12-password: ${{ secrets.IOS_P12_PASSWORD }}
           mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
           # entitlements-path: "MyApp/MyApp.entitlements"
+          # upload-testflight: "true"
+          # asc-key-id: ${{ secrets.ASC_KEY_ID }}
+          # asc-issuer-id: ${{ secrets.ASC_ISSUER_ID }}
+          # asc-private-key: ${{ secrets.ASC_PRIVATE_KEY }}
 
       - name: Upload signed SwiftUI .ipa
         uses: actions/upload-artifact@v7

@@ -247,11 +247,17 @@ exit "$rc"
     return runner_path
 
 
-def _pump_stream(stream) -> None:
+def _pump_stream(stream, log_file=None) -> None:
     try:
         for line in iter(stream.readline, ""):
             sys.stdout.write(line)
             sys.stdout.flush()
+            if log_file is not None:
+                try:
+                    log_file.write(line)
+                    log_file.flush()
+                except OSError:
+                    pass
     except (OSError, ValueError):
         pass
     finally:
@@ -273,6 +279,7 @@ def run_guest_command(
     extra_xcodebuild_flags: Sequence[str] = (),
     boot_launchd: bool = True,
     launchd_warmup_seconds: float = 2.0,
+    log_output_path: Path | None = None,
 ) -> int:
     """Boot headless launchd under setsid ikernel, run command, stream logs, and return exit code."""
     effective_command = inject_xcodebuild_defaults(command, extra_flags=extra_xcodebuild_flags)
@@ -285,8 +292,13 @@ def run_guest_command(
     cmd_proc: subprocess.Popen | None = None
     reader_thread: threading.Thread | None = None
     launchd_log_fh = None
+    cmd_log_fh = None
 
     try:
+        if log_output_path is not None:
+            log_output_path.parent.mkdir(parents=True, exist_ok=True)
+            cmd_log_fh = open(log_output_path, "w", encoding="utf-8")
+
         if boot_launchd:
             launchd_cmd = build_ikernel_launchd_command(
                 ikernel_path, root_dir, proxy_env=proxy_env
@@ -334,7 +346,7 @@ def run_guest_command(
 
         assert cmd_proc.stdout is not None
         reader_thread = threading.Thread(
-            target=_pump_stream, args=(cmd_proc.stdout,), daemon=True
+            target=_pump_stream, args=(cmd_proc.stdout, cmd_log_fh), daemon=True
         )
         reader_thread.start()
 
@@ -358,6 +370,11 @@ def run_guest_command(
             reader_thread.join(timeout=1.0)
         if launchd_proc is not None:
             _kill_process_group(launchd_proc)
+        if cmd_log_fh is not None:
+            try:
+                cmd_log_fh.close()
+            except OSError:
+                pass
         if launchd_log_fh is not None:
             try:
                 launchd_log_fh.close()

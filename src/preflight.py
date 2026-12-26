@@ -20,6 +20,7 @@ APPLE_MACOS_SLA_URL = "https://www.apple.com/legal/sla/"
 ALLOWED_TOOLCHAIN_MODES = ("url", "xcfetch")
 ALLOWED_PACKAGE_FORMATS = ("ipa", "tipa", "deb")
 ALLOWED_SIGNERS = ("rcodesign", "ldid", "none")
+ALLOWED_DEB_SCHEMES = ("rootless", "roothide", "standard")
 
 DEFAULT_RECLAIM_PATHS = (
     "/usr/share/dotnet",
@@ -310,6 +311,18 @@ def validate_packaging_options(
             f"Unsupported signer '{sgn}'. Allowed: {', '.join(ALLOWED_SIGNERS)}."
         )
     return fmt, sgn
+
+
+def validate_deb_scheme(deb_scheme: str | None = None) -> str:
+    """Validate Debian package layout scheme ('rootless', 'roothide', or 'standard')."""
+    scheme = (
+        get_input("deb-scheme", "rootless") if deb_scheme is None else deb_scheme.strip()
+    ).lower()
+    if scheme not in ALLOWED_DEB_SCHEMES:
+        raise ValueError(
+            f"Unsupported deb-scheme '{scheme}'. Allowed: {', '.join(ALLOWED_DEB_SCHEMES)}."
+        )
+    return scheme
 
 
 def reclaim_disk_space(

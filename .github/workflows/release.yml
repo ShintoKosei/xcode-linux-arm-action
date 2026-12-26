@@ -49,10 +49,10 @@ jobs:
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
 
-      - name: Setup Python 3.12
+      - name: Setup Python 3.13
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           python3 -m pip install --upgrade pip pytest pyyaml
           node --check dist/*.mjs
-          bash -n src/build_idroid.sh tools/create-private-xcode-archive.sh
+          bash -n src/build_idroid.sh tools/create-private-xcode-archive.sh bin/xcode-linux-arm
           pytest -q
 
       - name: Extract matching CHANGELOG.md section

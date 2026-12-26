@@ -1,0 +1,128 @@
+# 2-Job Zero-Mac-Runner Relay: Unity iOS Export (Linux) -> iDroid xcodebuild -> Signed .ipa
+#
+# Job 1 (ubuntu-24.04):
+#   Exports the Unity iOS Xcode project (`Unity-iPhone.xcodeproj` + IL2CPP generated C++
+#   sources) natively on Linux via `game-ci/unity-builder@v4`.
+#
+# Job 2 (ubuntu-24.04-arm):
+#   Downloads the exported Xcode project, compiles `Unity-iPhone` via headless `xcodebuild`
+#   inside `iDroid`, signs with `rcodesign` on Linux, and runs pre-submission `.ipa` audit.
+#
+# Required repository secrets:
+#   - UNITY_LICENSE              : Unity personal/pro/floating license XML (for game-ci/unity-builder)
+#   - UNITY_EMAIL / UNITY_PASSWORD : Optional Unity credentials depending on licensing mode
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst (built with --include-metal for shaders)
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers
+#   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64 : Optional signing credentials
+
+name: Unity iOS IPA (Zero-Mac Relay)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export-unity-ios:
+    name: Export Unity iOS Xcode Project (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Cache Unity Library
+        uses: actions/cache@v6
+        with:
+          path: Library
+          key: unity-ios-library-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            unity-ios-library-
+
+      - name: Export iOS Xcode project on Linux
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: iOS
+          buildsPath: build/unity-ios
+
+      - name: Upload exported Unity iOS Xcode project
+        uses: actions/upload-artifact@v7
+        with:
+          name: unity-ios-xcode-project
+          path: build/unity-ios/iOS
+          if-no-files-found: error
+          retention-days: 1
+
+  build-unity-ipa:
+    name: Compile Unity-iPhone in iDroid & Sign .ipa (Linux ARM64)
+    needs: export-unity-ios
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download exported Unity iOS Xcode project
+        uses: actions/download-artifact@v8
+        with:
+          name: unity-ios-xcode-project
+          path: unity-ios
+
+      - name: Compile Unity-iPhone.xcodeproj in iDroid and sign .ipa on Linux
+        id: unity_ios
+        uses: ShintoKosei/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
+          free-disk-space: "true"
+          timeout-minutes: "75"
+          # Enable `prepare-cocoapods: "true"` if Unity EDM4U generated a Podfile.
+          command: |
+            if [ -d /work/workspace/unity-ios/Unity-iPhone.xcworkspace ]; then
+              XC_TARGET="-workspace /work/workspace/unity-ios/Unity-iPhone.xcworkspace"
+            else
+              XC_TARGET="-project /work/workspace/unity-ios/Unity-iPhone.xcodeproj"
+            fi
+            xcodebuild \
+              ${XC_TARGET} \
+              -scheme Unity-iPhone \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/Unity-iPhone.app"
+          ipa-output-path: "dist/UnityGame.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          audit-ipa: "true"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Upload signed Unity iOS .ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: unity-ios-ipa
+          path: ${{ steps.unity_ios.outputs.ipa-path }}
+          if-no-files-found: error

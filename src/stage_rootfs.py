@@ -11,6 +11,7 @@ import plistlib
 import shutil
 import subprocess
 import tarfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,22 +89,70 @@ def collect_proxy_env(environ: Mapping[str, str] | None = None) -> dict[str, str
     return result
 
 
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def resolve_ikernel_cache_dir(
+    ikernel_cache_dir: str | Path = "",
+    *,
+    cache_ikernel: bool = True,
+) -> Path | None:
+    """Resolve persistent cache directory for GPL-3.0 ikernel/fwprep binaries.
+
+    Never registered for post.mjs deletion because ikernel and fwprep contain
+    zero Apple software.
+    """
+    explicit = str(ikernel_cache_dir).strip() if ikernel_cache_dir else ""
+    if explicit:
+        return Path(explicit).resolve()
+    if not cache_ikernel:
+        return None
+    tool_cache = os.environ.get("RUNNER_TOOL_CACHE", "").strip()
+    if tool_cache:
+        return Path(tool_cache).resolve() / "idroid" / IDROID_COMMIT / "aarch64"
+    return None
+
+
+def _is_executable_binary(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    if os.name == "posix":
+        return os.access(path, os.X_OK)
+    return True
+
+
 def build_idroid_binaries(
     work_dir: Path,
     *,
     skip_fwprep: bool = False,
     no_apt: bool = False,
+    cache_ikernel: bool = True,
+    ikernel_cache_dir: str | Path = "",
 ) -> tuple[Path, Path]:
-    """Build upstream tiann/iDroid ikernel and fwprep natively for Linux ARM64."""
-    bin_dir = work_dir / "bin"
-    ikernel_path = bin_dir / "ikernel"
-    fwprep_path = bin_dir / "fwprep"
+    """Build or 0s-reuse upstream tiann/iDroid ikernel and fwprep natively for Linux ARM64."""
+    cache_dir = resolve_ikernel_cache_dir(ikernel_cache_dir, cache_ikernel=cache_ikernel)
+    if cache_dir is not None:
+        cached_ikernel = cache_dir / "ikernel"
+        cached_fwprep = cache_dir / "fwprep"
+        if _is_executable_binary(cached_ikernel) and (
+            skip_fwprep or _is_executable_binary(cached_fwprep)
+        ):
+            print(
+                f"[stage_rootfs] Reusing cached GPL-3.0 iDroid binaries from {cache_dir} (0s cold start)",
+                flush=True,
+            )
+            return cached_ikernel, cached_fwprep
 
-    if ikernel_path.is_file() and (skip_fwprep or fwprep_path.is_file()):
+    out_dir = cache_dir if cache_dir is not None else (work_dir / "bin")
+    ikernel_path = out_dir / "ikernel"
+    fwprep_path = out_dir / "fwprep"
+
+    if _is_executable_binary(ikernel_path) and (skip_fwprep or _is_executable_binary(fwprep_path)):
         return ikernel_path, fwprep_path
 
+    out_dir.mkdir(parents=True, exist_ok=True)
     script = REPO_ROOT / "src" / "build_idroid.sh"
-    cmd = ["bash", str(script), "--work-dir", str(work_dir), "--out-dir", str(bin_dir)]
+    cmd = ["bash", str(script), "--work-dir", str(work_dir), "--out-dir", str(out_dir)]
     if skip_fwprep:
         cmd.append("--skip-fwprep")
     if no_apt:
@@ -114,7 +163,151 @@ def build_idroid_binaries(
         raise RuntimeError(f"build_idroid.sh did not produce expected binary: {ikernel_path}")
     if not skip_fwprep and not fwprep_path.is_file():
         raise RuntimeError(f"build_idroid.sh did not produce expected binary: {fwprep_path}")
+
+    # Persist upstream GPL-3.0 guest/dns source alongside cached binaries so 0s cache hits
+    # still have idroid-dns.c and idroid-dns.entitlements without re-cloning iDroid-src.
+    if cache_dir is not None:
+        src_dns_dir = work_dir / "iDroid-src" / "guest" / "dns"
+        if (src_dns_dir / "idroid-dns.c").is_file() and (
+            src_dns_dir / "idroid-dns.entitlements"
+        ).is_file():
+            cached_dns_dir = cache_dir / "guest" / "dns"
+            cached_dns_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_dns_dir / "idroid-dns.c", cached_dns_dir / "idroid-dns.c")
+            shutil.copyfile(
+                src_dns_dir / "idroid-dns.entitlements",
+                cached_dns_dir / "idroid-dns.entitlements",
+            )
+
     return ikernel_path, fwprep_path
+
+
+def restore_private_rootfs_cache(
+    read_url: str,
+    root_dir: Path,
+    work_dir: Path,
+    *,
+    headers_raw: str = "",
+) -> bool:
+    """Download and extract a user's private zstd macOS base rootfs snapshot.
+
+    Returns True when restored, or False on HTTP 404 cold cache miss so staging
+    falls back seamlessly to IPSW unpack. Local root_dir stays inside work_dir
+    and is unconditionally scrubbed by dist/post.mjs.
+    """
+    headers = parse_headers_input(headers_raw) if headers_raw.strip() else {}
+    req_headers = {"User-Agent": "xcode-linux-arm-action/1.0"}
+    req_headers.update(headers)
+
+    tmp_archive = work_dir / "tmp" / "private-rootfs-cache.tar.zst"
+    tmp_archive.parent.mkdir(parents=True, exist_ok=True)
+    register_scrub_path(tmp_archive, work_dir=work_dir)
+
+    try:
+        print(f"[stage_rootfs] Attempting private rootfs cache restore from {read_url}", flush=True)
+        req = urllib.request.Request(read_url, headers=req_headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp, open(tmp_archive, "wb") as out_fh:
+                shutil.copyfileobj(resp, out_fh, length=1 << 20)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                print(
+                    "[stage_rootfs] Private rootfs cache returned HTTP 404 (cold miss); "
+                    "falling back to IPSW unpack.",
+                    flush=True,
+                )
+                return False
+            raise
+
+        root_dir.mkdir(parents=True, exist_ok=True)
+        with open(tmp_archive, "rb") as magic_fh:
+            magic = magic_fh.read(4)
+        if magic == ZSTD_MAGIC:
+            if not (shutil.which("zstd") and shutil.which("tar")):
+                raise RuntimeError(
+                    "Restoring zstd rootfs snapshot requires 'zstd' and 'tar' on PATH."
+                )
+            subprocess.run(
+                ["tar", "--use-compress-program=zstd -T0", "-xf", str(tmp_archive), "-C", str(root_dir)],
+                check=True,
+            )
+        elif tarfile.is_tarfile(tmp_archive):
+            with tarfile.open(tmp_archive, "r:*") as tf:
+                tf.extractall(path=root_dir, filter="data")
+        else:
+            raise RuntimeError(f"Private rootfs cache archive from {read_url} is not a valid tar/zstd stream")
+
+        print(f"[stage_rootfs] Restored private rootfs snapshot into {root_dir}", flush=True)
+        return True
+    finally:
+        if tmp_archive.exists():
+            try:
+                tmp_archive.unlink()
+            except OSError:
+                pass
+
+
+def upload_private_rootfs_cache(
+    write_url: str,
+    root_dir: Path,
+    work_dir: Path,
+    *,
+    headers_raw: str = "",
+) -> int:
+    """Pack root_dir with zstd -T0 (or tar.gz fallback) and HTTP PUT to private presigned URL."""
+    headers = parse_headers_input(headers_raw) if headers_raw.strip() else {}
+    tmp_archive = work_dir / "tmp" / "private-rootfs-upload.tar.zst"
+    tmp_archive.parent.mkdir(parents=True, exist_ok=True)
+    register_scrub_path(tmp_archive, work_dir=work_dir)
+
+    try:
+        use_zstd = bool(shutil.which("zstd") and shutil.which("tar"))
+        if use_zstd:
+            print(f"[stage_rootfs] Packing base rootfs snapshot with zstd -T0 from {root_dir}", flush=True)
+            subprocess.run(
+                [
+                    "tar",
+                    "--use-compress-program=zstd -T0",
+                    "-cf",
+                    str(tmp_archive),
+                    "-C",
+                    str(root_dir),
+                    ".",
+                ],
+                check=True,
+            )
+            content_type = "application/zstd"
+        else:
+            with tarfile.open(tmp_archive, "w:gz") as tf:
+                tf.add(root_dir, arcname=".")
+            content_type = "application/gzip"
+
+        file_size = tmp_archive.stat().st_size
+        req_headers = {
+            "User-Agent": "xcode-linux-arm-action/1.0",
+            "Content-Type": content_type,
+            "Content-Length": str(file_size),
+        }
+        req_headers.update(headers)
+        with open(tmp_archive, "rb") as body_fh:
+            req = urllib.request.Request(
+                write_url, data=body_fh, headers=req_headers, method="PUT"
+            )
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                if status < 200 or status >= 300:
+                    raise RuntimeError(f"Private rootfs cache upload failed with HTTP {status}")
+        print(
+            f"[stage_rootfs] Uploaded private rootfs snapshot ({file_size:,} bytes) to {write_url}",
+            flush=True,
+        )
+        return file_size
+    finally:
+        if tmp_archive.exists():
+            try:
+                tmp_archive.unlink()
+            except OSError:
+                pass
 
 
 def stage_ipsw_firmware(
@@ -567,7 +760,18 @@ def compile_and_stage_guest_idroid_dns(
     if prebuilt is not None:
         return prebuilt
 
-    dns_dir = work_dir / "iDroid-src" / "guest" / "dns"
+    dns_candidates = [
+        work_dir / "iDroid-src" / "guest" / "dns",
+        ikernel_path.parent / "guest" / "dns",
+    ]
+    dns_dir = next(
+        (
+            d
+            for d in dns_candidates
+            if (d / "idroid-dns.c").is_file() and (d / "idroid-dns.entitlements").is_file()
+        ),
+        dns_candidates[0],
+    )
     src_c = dns_dir / "idroid-dns.c"
     src_ent = dns_dir / "idroid-dns.entitlements"
     if not src_c.is_file():
@@ -741,19 +945,48 @@ def stage_environment(
     xcode_version: str = "",
     ipsw_url: str = "",
     host_workspace: str | Path | None = None,
+    cache_ikernel: bool = True,
+    ikernel_cache_dir: str | Path = "",
+    rootfs_cache_read_url: str = "",
+    rootfs_cache_write_url: str = "",
+    rootfs_cache_headers: str = "",
 ) -> StagedEnvironment:
     """Perform full iDroid + macOS rootfs + Xcode staging on Linux ARM64."""
     wd = Path(work_dir).resolve()
     wd.mkdir(parents=True, exist_ok=True)
     register_scrub_path(wd, is_work_dir=True)
 
-    ikernel_path, fwprep_path = build_idroid_binaries(wd)
-    fw_dir = stage_ipsw_firmware(wd, ipsw_url=ipsw_url)
-    root_dir = unpack_macos_rootfs(fwprep_path, ikernel_path, fw_dir, wd / "root")
+    ikernel_path, fwprep_path = build_idroid_binaries(
+        wd,
+        cache_ikernel=cache_ikernel,
+        ikernel_cache_dir=ikernel_cache_dir,
+    )
+    root_dir = wd / "root"
 
-    # Free raw IPSW member payloads after fwprep install unpacks the rootfs.
-    if fw_dir.exists():
-        shutil.rmtree(fw_dir, ignore_errors=True)
+    restored_from_cache = False
+    if rootfs_cache_read_url.strip():
+        restored_from_cache = restore_private_rootfs_cache(
+            rootfs_cache_read_url.strip(),
+            root_dir,
+            wd,
+            headers_raw=rootfs_cache_headers,
+        )
+
+    if not restored_from_cache:
+        fw_dir = stage_ipsw_firmware(wd, ipsw_url=ipsw_url)
+        root_dir = unpack_macos_rootfs(fwprep_path, ikernel_path, fw_dir, root_dir)
+
+        # Free raw IPSW member payloads after fwprep install unpacks the rootfs.
+        if fw_dir.exists():
+            shutil.rmtree(fw_dir, ignore_errors=True)
+
+        if rootfs_cache_write_url.strip():
+            upload_private_rootfs_cache(
+                rootfs_cache_write_url.strip(),
+                root_dir,
+                wd,
+                headers_raw=rootfs_cache_headers,
+            )
 
     proxy_env = sync_host_certificates_and_network(root_dir)
 

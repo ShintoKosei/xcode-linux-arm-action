@@ -23,6 +23,7 @@ from pathlib import Path
 from src.preflight import (
     get_host_arch,
     register_scrub_path,
+    validate_deb_scheme,
     validate_packaging_options,
 )
 
@@ -499,8 +500,35 @@ def _ar_entry(name: str, payload: bytes) -> bytes:
     return header + payload + pad
 
 
-def bundle_app_to_deb(app_dir: str | Path, output_path: str | Path) -> Path:
-    """Package <App>.app into an iOS /Applications/<App>.app Debian (.deb) package."""
+_DEB_SCHEME_CONFIG = {
+    "rootless": {
+        "architecture": "iphoneos-arm64",
+        "apps_prefix": "./var/jb/Applications",
+        "tag": "role::enduser, compatible::ios, scheme::rootless",
+    },
+    "roothide": {
+        "architecture": "iphoneos-arm64e",
+        "apps_prefix": "./Applications",
+        "tag": "role::enduser, compatible::ios, scheme::roothide",
+    },
+    "standard": {
+        "architecture": "iphoneos-arm",
+        "apps_prefix": "./Applications",
+        "tag": "role::enduser, compatible::ios",
+    },
+}
+
+
+def bundle_app_to_deb(
+    app_dir: str | Path,
+    output_path: str | Path,
+    *,
+    deb_scheme: str = "rootless",
+) -> Path:
+    """Package <App>.app into an iOS Debian (.deb) package (rootless, roothide, or standard)."""
+    scheme = validate_deb_scheme(deb_scheme)
+    cfg = _DEB_SCHEME_CONFIG[scheme]
+
     src_app = Path(app_dir).resolve()
     info_plist = src_app / "Info.plist"
     if not info_plist.is_file():
@@ -516,10 +544,11 @@ def bundle_app_to_deb(app_dir: str | Path, output_path: str | Path) -> Path:
         f"Package: {pkg_name}\n"
         f"Name: {display_name}\n"
         f"Version: {version}\n"
-        "Architecture: iphoneos-arm64\n"
+        f"Architecture: {cfg['architecture']}\n"
         "Section: Applications\n"
         "Maintainer: xcode-linux-arm-action\n"
-        f"Description: {display_name} packaged on Linux ARM64\n"
+        f"Tag: {cfg['tag']}\n"
+        f"Description: {display_name} packaged on Linux ARM64 ({scheme})\n"
     ).encode("utf-8")
 
     control_buf = io.BytesIO()
@@ -531,7 +560,7 @@ def bundle_app_to_deb(app_dir: str | Path, output_path: str | Path) -> Path:
 
     data_buf = io.BytesIO()
     with tarfile.open(fileobj=data_buf, mode="w:gz") as tf:
-        tf.add(src_app, arcname=f"./Applications/{src_app.name}")
+        tf.add(src_app, arcname=f"{cfg['apps_prefix']}/{src_app.name}")
 
     out_file = Path(output_path).resolve()
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -543,6 +572,9 @@ def bundle_app_to_deb(app_dir: str | Path, output_path: str | Path) -> Path:
     )
     out_file.write_bytes(deb_bytes)
     return out_file
+
+
+package_deb = bundle_app_to_deb
 
 
 def package_and_sign_app(
@@ -557,11 +589,20 @@ def package_and_sign_app(
     mobileprovision_base64: str = "",
     mobileprovision_file: str = "",
     entitlements_path: str = "",
+    deb_scheme: str = "rootless",
+    audit_ipa: bool = False,
+    require_privacy_manifest: bool = True,
+    upload_testflight: bool = False,
+    asc_key_id: str = "",
+    asc_issuer_id: str = "",
+    asc_private_key: str = "",
     work_dir: str | Path | None = None,
     verify_signature: bool | None = None,
 ) -> Path:
-    """Embed provisioning profile, sign .app on Linux, package (.ipa/.tipa/.deb), and verify."""
+    """Embed provisioning profile, sign .app on Linux, package (.ipa/.tipa/.deb), audit, and optionally upload."""
     fmt, sgn = validate_packaging_options(package_format, signer)
+    if fmt == "deb":
+        validate_deb_scheme(deb_scheme)
     src_app = Path(app_path).resolve()
     if not src_app.is_dir():
         raise FileNotFoundError(f"App bundle not found: {src_app}")
@@ -639,9 +680,34 @@ def package_and_sign_app(
             packaged = bundle_app_to_ipa(src_app, out_file)
             need_sig = (sgn != "none") if verify_signature is None else verify_signature
             verify_ipa_archive(packaged, require_code_signature=need_sig, require_arm64=True)
+
+            if audit_ipa:
+                from src.ipa_audit_and_upload import audit_ipa_bundle
+
+                audit_result = audit_ipa_bundle(
+                    packaged,
+                    mobileprovision_path=prov_src,
+                    require_privacy_manifest=require_privacy_manifest,
+                )
+                if not audit_result.get("passed", False):
+                    errors = "; ".join(audit_result.get("errors", []))
+                    raise RuntimeError(
+                        f"Pre-submission IPA audit failed for {packaged.name}: {errors}"
+                    )
+
+            if upload_testflight:
+                from src.ipa_audit_and_upload import upload_ipa_to_testflight
+
+                upload_ipa_to_testflight(
+                    packaged,
+                    key_id=asc_key_id,
+                    issuer_id=asc_issuer_id,
+                    private_key_input=asc_private_key,
+                    work_dir=wd,
+                )
             return packaged
 
-        return bundle_app_to_deb(src_app, out_file)
+        return bundle_app_to_deb(src_app, out_file, deb_scheme=deb_scheme)
     finally:
         for tmp_secret in (temp_p12, temp_pw, temp_prov):
             if tmp_secret is not None and tmp_secret.exists():

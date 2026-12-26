@@ -1,0 +1,132 @@
+# 2-Job Zero-Mac-Runner Relay: React Native iOS (Linux Metro + Host CocoaPods -> iDroid -> .ipa)
+#
+# Job 1 (ubuntu-24.04):
+#   Installs Node 24 JS dependencies and pre-bundles `main.jsbundle` + static assets on
+#   native Linux so Metro/Node V8 JIT never executes inside Neoverse-N2 `ikernel`.
+#
+# Job 2 (ubuntu-24.04-arm):
+#   Downloads the JS bundle, runs `prepare-cocoapods: "true"` natively on the Linux ARM64
+#   host (`bundle exec pod install` / `pod install`) BEFORE `ikernel`, compiles the
+#   `.xcworkspace` via headless `xcodebuild`, signs with `rcodesign`, and audits the `.ipa`.
+#
+# Required repository secrets:
+#   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+#   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers
+#   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64 : Optional signing credentials
+
+name: React Native iOS IPA (Zero-Mac Relay)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle-react-native-js:
+    name: Build React Native JS Bundle (Linux Node 24)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install JS dependencies and export release main.jsbundle
+        run: |
+          set -euo pipefail
+          npm ci
+          mkdir -p ios/build-assets
+          npx react-native bundle \
+            --platform ios \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output ios/build-assets/main.jsbundle \
+            --assets-dest ios/build-assets
+
+      - name: Upload pre-built JS bundle & assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: rn-ios-js-bundle
+          path: ios/build-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  build-rn-ios-ipa:
+    name: Host CocoaPods + iDroid xcodebuild + rcodesign (Linux ARM64)
+    needs: bundle-react-native-js
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24 (for Podfile resolution of node_modules)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install JS dependencies on ARM64 host
+        run: npm ci
+
+      - name: Download pre-built JS bundle & assets
+        uses: actions/download-artifact@v8
+        with:
+          name: rn-ios-js-bundle
+          path: ios/build-assets
+
+      - name: Run host CocoaPods, compile in iDroid, and sign .ipa
+        id: rn_ios
+        uses: ShintoKosei/xcode-linux-arm-action@v1
+        with:
+          accept-apple-license: "true"
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
+          free-disk-space: "true"
+          prepare-cocoapods: "true"
+          timeout-minutes: "60"
+          # Pass SKIP_BUNDLING=1 so the Xcode "Bundle React Native code and images" script
+          # reuses `ios/build-assets/main.jsbundle` instead of invoking Node/V8 JIT in guest.
+          command: |
+            xcodebuild \
+              -workspace /work/workspace/ios/MyRNApp.xcworkspace \
+              -scheme MyRNApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination "generic/platform=iOS" \
+              -derivedDataPath /work/workspace/.build/DerivedData \
+              -skipMacroValidation \
+              -skipPackagePluginValidation \
+              SKIP_BUNDLING=1 \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          app-path: ".build/DerivedData/Build/Products/Release-iphoneos/MyRNApp.app"
+          ipa-output-path: "dist/MyRNApp.ipa"
+          package-format: "ipa"
+          signer: "rcodesign"
+          audit-ipa: "true"
+          p12-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+          mobileprovision-base64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+
+      - name: Upload signed React Native .ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: react-native-ios-ipa
+          path: ${{ steps.rn_ios.outputs.ipa-path }}
+          if-no-files-found: error

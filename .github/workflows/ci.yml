@@ -18,10 +18,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup Python 3.12
+      - name: Setup Python 3.13
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -50,20 +50,55 @@ jobs:
           echo "${WORK}/bin" >> "${GITHUB_PATH}"
           "${WORK}/bin/rcodesign" --version
 
-      - name: Validate Node, Bash, Python, and YAML syntax
+      - name: Validate Node, Bash, Python, Action Manifests, Examples, and Marketplace Rules
         shell: bash
         run: |
           set -euo pipefail
           node --check dist/*.mjs
-          bash -n tools/create-private-xcode-archive.sh src/build_idroid.sh
+          bash -n tools/create-private-xcode-archive.sh src/build_idroid.sh bin/xcode-linux-arm
           python3 -m py_compile src/*.py tests/*.py
           python3 - <<'PY'
           import pathlib, re, yaml
-          for pattern in ("action.yml", ".github/dependabot.yml", ".github/ISSUE_TEMPLATE/*.yml", ".github/workflows/*.yml", "examples/*.yml"):
-              for path in sorted(pathlib.Path(".").glob(pattern)):
+
+          patterns = (
+              "action.yml",
+              "actions/*/action.yml",
+              ".github/dependabot.yml",
+              ".github/ISSUE_TEMPLATE/*.yml",
+              ".github/workflows/*.yml",
+              "examples/*.yml",
+          )
+          for pattern in patterns:
+              matched = sorted(pathlib.Path(".").glob(pattern))
+              assert matched, f"Expected at least one file matching {pattern}"
+              for path in matched:
                   data = yaml.safe_load(path.read_text(encoding="utf-8"))
                   assert isinstance(data, dict), f"Invalid YAML object in {path}"
                   print(f"YAML OK: {path}")
+
+          required_manifests = (
+              "action.yml",
+              "actions/test-binary/action.yml",
+              "actions/boot-and-test/action.yml",
+          )
+          for manifest_rel in required_manifests:
+              mpath = pathlib.Path(manifest_rel)
+              assert mpath.is_file(), f"Missing action manifest: {manifest_rel}"
+              mdata = yaml.safe_load(mpath.read_text(encoding="utf-8"))
+              runs = mdata.get("runs") or {}
+              assert runs.get("using") == "node24", f"{manifest_rel} must use node24"
+              assert str(runs.get("post", "")).endswith("dist/post.mjs"), (
+                  f"{manifest_rel} must wire dist/post.mjs"
+              )
+              main_rel = (mpath.parent / runs["main"]).resolve()
+              post_rel = (mpath.parent / runs["post"]).resolve()
+              assert main_rel.is_file(), f"{manifest_rel} main missing: {main_rel}"
+              assert post_rel.is_file(), f"{manifest_rel} post missing: {post_rel}"
+              print(f"MANIFEST OK: {manifest_rel} (node24 + post.mjs)")
+
+          examples = sorted(pathlib.Path("examples").glob("*.yml"))
+          assert len(examples) >= 8, f"Expected 8+ example workflows, found {len(examples)}"
+          print(f"EXAMPLES OK: {len(examples)} workflows validated")
 
           action = yaml.safe_load(pathlib.Path("action.yml").read_text(encoding="utf-8"))
           name = str(action.get("name", "")).strip()
@@ -97,11 +132,24 @@ jobs:
           command -v rcodesign
           pytest -v
 
-      - name: Build and verify upstream tiann/iDroid ARM64 Linux binaries
+      - name: Cache compiled iDroid ARM64 Linux binaries (GPL-3.0 only)
+        id: idroid_cache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/idroid-ci/bin
+          key: idroid-bins-${{ runner.os }}-${{ runner.arch }}-1a7bdada05131e92e64c99215f5cbeb6381c6528-${{ hashFiles('src/build_idroid.sh') }}
+
+      - name: Build (on cache miss) and verify upstream tiann/iDroid ARM64 Linux binaries
         shell: bash
+        env:
+          CACHE_HIT: ${{ steps.idroid_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          bash src/build_idroid.sh --work-dir /tmp/idroid-ci --out-dir /tmp/idroid-ci/bin
+          if [[ "${CACHE_HIT}" != "true" || ! -x /tmp/idroid-ci/bin/ikernel || ! -x /tmp/idroid-ci/bin/fwprep ]]; then
+            bash src/build_idroid.sh --work-dir /tmp/idroid-ci --out-dir /tmp/idroid-ci/bin
+          else
+            echo "Reusing cached ARM64 Linux ikernel + fwprep from /tmp/idroid-ci/bin"
+          fi
 
           for bin_name in ikernel fwprep; do
             bin_path="/tmp/idroid-ci/bin/${bin_name}"
@@ -119,22 +167,52 @@ jobs:
             fi
           done
 
-      - name: Build live rcodesign-signed sample IPA and log measured ARM64 artifact sizes
+      - name: Build live rcodesign-signed sample IPA, run ipa-preflight audit, and log ARM64 artifact sizes
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import pathlib
+          import plistlib
+          import struct
           import sys
+          import zlib
 
           sys.path.insert(0, str(pathlib.Path.cwd()))
           from tests.test_package_ipa import _create_test_app_bundle
           from src.package_ipa import package_and_sign_app, verify_ipa_archive
+          from src.ipa_audit_and_upload import audit_ipa_bundle
+
+          def make_png(width: int, height: int) -> bytes:
+              def chunk(tag: bytes, data: bytes) -> bytes:
+                  crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+              ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+              raw_rows = b"".join(b"\x00" + (b"\x20\x60\xd0" * width) for _ in range(height))
+              idat = zlib.compress(raw_rows, level=9)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
           work_root = pathlib.Path("/tmp/idroid-ci/sample-ipa-work")
           work_root.mkdir(parents=True, exist_ok=True)
           app_dir = _create_test_app_bundle(work_root, signed=False)
-          ipa_out = pathlib.Path("/tmp/idroid-ci/bin/sample-rcodesign.ipa")
+
+          # Enrich sample app with MinimumOSVersion, AppIcon PNG (120x120), and PrivacyInfo.xcprivacy
+          # so live pre-submission ipa-preflight audit validates all required App Store fields.
+          info_plist_path = app_dir / "Info.plist"
+          info = plistlib.loads(info_plist_path.read_bytes())
+          info["MinimumOSVersion"] = "16.0"
+          info["CFBundleIconFiles"] = ["AppIcon60x60@2x.png"]
+          info_plist_path.write_bytes(plistlib.dumps(info))
+          (app_dir / "AppIcon60x60@2x.png").write_bytes(make_png(120, 120))
+          privacy = {
+              "NSPrivacyTracking": False,
+              "NSPrivacyTrackingDomains": [],
+              "NSPrivacyCollectedDataTypes": [],
+              "NSPrivacyAccessedAPITypes": [],
+          }
+          (app_dir / "PrivacyInfo.xcprivacy").write_bytes(plistlib.dumps(privacy))
+
+          ipa_out = work_root / "sample-rcodesign.ipa"
           packaged = package_and_sign_app(
               app_dir,
               output_path=ipa_out,
@@ -148,6 +226,10 @@ jobs:
               require_arm64=True,
           )
           assert verified.macho.has_arm64 and verified.macho.has_code_signature and verified.macho.has_superblob
+
+          audit = audit_ipa_bundle(packaged, require_privacy_manifest=True)
+          print("IPA_PREFLIGHT_AUDIT:", audit)
+          assert audit["passed"] is True, f"ipa-preflight audit failed: {audit}"
 
           artifacts = [
               ("ikernel", pathlib.Path("/tmp/idroid-ci/bin/ikernel")),
@@ -180,6 +262,7 @@ jobs:
           xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
           xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
           xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
+          cache-ikernel: "true"
           free-disk-space: "true"
           timeout-minutes: "60"
           command: |
@@ -200,6 +283,7 @@ jobs:
           ipa-output-path: "dist/SmokeSwiftUIApp.ipa"
           package-format: "ipa"
           signer: "rcodesign"
+          audit-ipa: "false"
 
       - name: Verify signed SmokeSwiftUIApp.ipa Payload and Mach-O signature
         shell: bash

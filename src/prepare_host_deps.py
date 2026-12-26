@@ -10,6 +10,7 @@ KMP iosArm64 / Flutter AOT frameworks natively on Linux avoids guest MAP_JIT tra
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 import shutil
 import struct
@@ -18,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+DEFAULT_XCODEGEN_VERSION = "2.49.1"
+XCODEGEN_REPO_URL = "https://github.com/yonaskolb/XcodeGen.git"
 GUEST_SOURCE_PACKAGES_PATH = "/work/SourcePackages"
 OFFLINE_XCODEBUILD_SWIFTPM_FLAGS = (
     "-clonedSourcePackagesDirPath",
@@ -56,6 +59,27 @@ class StagedFramework:
     kind: str  # "framework" or "xcframework"
     source_path: Path
     staged_path: Path
+
+
+@dataclass(frozen=True)
+class CocoapodsPrepResult:
+    """Result of host-side CocoaPods pre-installation."""
+
+    podfile_path: Path | None
+    pods_dir: Path | None
+    executed: bool
+    command: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class XcodeGenPrepResult:
+    """Result of host-side XcodeGen project generation."""
+
+    spec_path: Path | None
+    executed: bool
+    xcodegen_bin: Path | None
+    version: str
+    command: tuple[str, ...]
 
 
 def _is_macho_or_static_archive(binary_path: Path) -> bool:
@@ -277,3 +301,159 @@ def stage_prebuilt_frameworks(
                 )
             )
     return staged
+
+
+def find_podfile(project_dir: Path) -> Path | None:
+    """Locate a Podfile in project_dir or standard mobile subdirectories (ios/)."""
+    for candidate in (project_dir / "Podfile", project_dir / "ios" / "Podfile"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def prepare_cocoapods(project_dir: str | Path) -> CocoapodsPrepResult:
+    """Run bundle exec pod install or pod install natively on the Linux ARM64 host."""
+    proj = Path(project_dir).resolve()
+    podfile = find_podfile(proj)
+    if podfile is None:
+        return CocoapodsPrepResult(
+            podfile_path=None, pods_dir=None, executed=False, command=()
+        )
+
+    pod_dir = podfile.parent
+    bundle_bin = shutil.which("bundle")
+    pod_bin = shutil.which("pod")
+
+    has_gemfile = (pod_dir / "Gemfile").is_file() or (proj / "Gemfile").is_file()
+    if has_gemfile and bundle_bin:
+        cmd = [bundle_bin, "exec", "pod", "install"]
+    elif pod_bin:
+        cmd = [pod_bin, "install"]
+    else:
+        raise RuntimeError(
+            "prepare-cocoapods enabled and Podfile found, but neither 'bundle' nor 'pod' "
+            "was found on PATH on the Linux host."
+        )
+
+    env = os.environ.copy()
+    env.setdefault("LANG", "en_US.UTF-8")
+    env.setdefault("LC_ALL", "en_US.UTF-8")
+
+    print(f"[prepare_host_deps] Running CocoaPods on host Linux in {pod_dir}: {' '.join(cmd)}", flush=True)
+    subprocess.run(cmd, cwd=str(pod_dir), env=env, check=True)
+    return CocoapodsPrepResult(
+        podfile_path=podfile,
+        pods_dir=pod_dir / "Pods",
+        executed=True,
+        command=tuple(cmd),
+    )
+
+
+def find_xcodegen_spec(project_dir: Path) -> Path | None:
+    """Locate project.yml / project.yaml in project_dir or common iOS/Tauri paths."""
+    candidates = (
+        project_dir / "project.yml",
+        project_dir / "project.yaml",
+        project_dir / "ios" / "project.yml",
+        project_dir / "src-tauri" / "gen" / "apple" / "project.yml",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def ensure_xcodegen(
+    version: str = DEFAULT_XCODEGEN_VERSION,
+    *,
+    work_dir: str | Path | None = None,
+) -> Path:
+    """Locate xcodegen on PATH/cache or build yonaskolb/XcodeGen on Linux ARM64."""
+    existing = shutil.which("xcodegen")
+    if existing:
+        return Path(existing)
+
+    tool_cache = os.environ.get("RUNNER_TOOL_CACHE", "").strip()
+    cache_candidates: list[Path] = []
+    if tool_cache:
+        cache_candidates.append(
+            Path(tool_cache).resolve() / "xcodegen" / version / "aarch64" / "xcodegen"
+        )
+    if work_dir:
+        cache_candidates.append(Path(work_dir).resolve() / "bin" / "xcodegen")
+
+    for candidate in cache_candidates:
+        if candidate.is_file():
+            return candidate
+
+    swift_bin = shutil.which("swift")
+    git_bin = shutil.which("git")
+    if not (swift_bin and git_bin):
+        raise RuntimeError(
+            f"prepare-xcodegen enabled (version {version}), but 'xcodegen' was not found on PATH "
+            "and 'swift'/'git' are unavailable to build yonaskolb/XcodeGen natively on Linux."
+        )
+
+    out_bin = cache_candidates[0] if cache_candidates else (Path.cwd() / ".xcodegen" / "xcodegen")
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    build_root = (
+        Path(work_dir).resolve() / f"xcodegen-src-{version}"
+        if work_dir
+        else out_bin.parent / f"src-{version}"
+    )
+
+    try:
+        if build_root.exists():
+            shutil.rmtree(build_root)
+        subprocess.run(
+            [git_bin, "clone", "--depth", "1", "--branch", version, XCODEGEN_REPO_URL, str(build_root)],
+            check=True,
+        )
+        subprocess.run(
+            [swift_bin, "build", "-c", "release", "--product", "xcodegen"],
+            cwd=str(build_root),
+            check=True,
+        )
+        built_bin = build_root / ".build" / "release" / "xcodegen"
+        if not built_bin.is_file():
+            raise RuntimeError(f"swift build did not produce {built_bin}")
+        shutil.copy2(built_bin, out_bin)
+        os.chmod(out_bin, 0o755)
+        return out_bin
+    finally:
+        if build_root.exists():
+            shutil.rmtree(build_root, ignore_errors=True)
+
+
+def prepare_xcodegen(
+    project_dir: str | Path,
+    *,
+    version: str = DEFAULT_XCODEGEN_VERSION,
+    work_dir: str | Path | None = None,
+) -> XcodeGenPrepResult:
+    """Run Linux ARM64 xcodegen generate when project.yml is present before launching ikernel."""
+    proj = Path(project_dir).resolve()
+    spec = find_xcodegen_spec(proj)
+    if spec is None:
+        return XcodeGenPrepResult(
+            spec_path=None,
+            executed=False,
+            xcodegen_bin=None,
+            version=version,
+            command=(),
+        )
+
+    xcodegen_bin = ensure_xcodegen(version=version, work_dir=work_dir)
+    cmd = [str(xcodegen_bin), "generate", "--spec", str(spec)]
+    print(
+        f"[prepare_host_deps] Running XcodeGen {version} on host Linux in {spec.parent}: {' '.join(cmd)}",
+        flush=True,
+    )
+    subprocess.run(cmd, cwd=str(spec.parent), check=True)
+    return XcodeGenPrepResult(
+        spec_path=spec,
+        executed=True,
+        xcodegen_bin=xcodegen_bin,
+        version=version,
+        command=tuple(cmd),
+    )

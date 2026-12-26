@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import http.server
+import json
+import os
 import plistlib
+import socketserver
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,7 +19,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from src import stage_rootfs
+from src import prepare_host_deps, stage_rootfs
 
 
 def _sample_launchd_doc() -> dict:
@@ -109,7 +114,7 @@ def test_stage_environment_strict_post_xcode_sequence_and_guest_idroid_dns(
     disabled_plist = disabled_dir / "disabled.plist"
     disabled_plist.write_bytes(plistlib.dumps({"com.apple.other": True}, fmt=plistlib.FMT_XML))
 
-    def fake_build(wd: Path):
+    def fake_build(wd: Path, **_kwargs):
         events.append("build_idroid_binaries")
         ikernel_path.parent.mkdir(parents=True, exist_ok=True)
         ikernel_path.write_bytes(b"ELF")
@@ -317,3 +322,222 @@ def test_compile_and_stage_guest_idroid_dns_honors_prebuilt_override(
     )
     assert staged == root_dir / "usr" / "libexec" / "idroid-dns"
     assert staged.read_bytes() == b"\xcf\xfa\xed\xfeOVERRIDE"
+
+
+def test_build_idroid_binaries_reuses_ikernel_cache_dir_without_scrub_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = tmp_path / "scrub.json"
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(manifest))
+
+    cache_dir = tmp_path / "persistent-idroid-cache"
+    cache_dir.mkdir()
+    cached_ik = cache_dir / "ikernel"
+    cached_fw = cache_dir / "fwprep"
+    cached_ik.write_bytes(b"\x7fELF-ikernel")
+    cached_fw.write_bytes(b"\x7fELF-fwprep")
+    try:
+        os.chmod(cached_ik, 0o755)
+        os.chmod(cached_fw, 0o755)
+    except OSError:
+        pass
+
+    def fail_if_built(*_args, **_kwargs):
+        raise AssertionError("build_idroid.sh must not run on a warm ikernel-cache-dir hit")
+
+    monkeypatch.setattr(stage_rootfs.subprocess, "run", fail_if_built)
+
+    ik, fw = stage_rootfs.build_idroid_binaries(
+        tmp_path / "work",
+        cache_ikernel=True,
+        ikernel_cache_dir=cache_dir,
+    )
+    assert ik == cached_ik
+    assert fw == cached_fw
+    # Persistent GPL-3.0 cache directory must NEVER be registered for post.mjs scrub.
+    assert not manifest.exists()
+
+    # Verify default RUNNER_TOOL_CACHE resolution path matches pinned commit.
+    tool_cache = tmp_path / "toolcache"
+    monkeypatch.setenv("RUNNER_TOOL_CACHE", str(tool_cache))
+    resolved = stage_rootfs.resolve_ikernel_cache_dir("", cache_ikernel=True)
+    assert resolved == tool_cache / "idroid" / stage_rootfs.IDROID_COMMIT / "aarch64"
+
+
+class _PrivateCacheServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+    def __init__(self, expected_auth: str) -> None:
+        self.expected_auth = expected_auth
+        self.blob: bytes | None = None
+        super().__init__(("127.0.0.1", 0), _PrivateCacheHandler)
+
+
+class _PrivateCacheHandler(http.server.BaseHTTPRequestHandler):
+    server: _PrivateCacheServer
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        return
+
+    def _check_auth(self) -> bool:
+        if self.headers.get("Authorization") != self.server.expected_auth:
+            self.send_error(403, "Forbidden")
+            return False
+        return True
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._check_auth():
+            return
+        if self.server.blob is None:
+            self.send_error(404, "Not Found")
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.server.blob)))
+        self.end_headers()
+        self.wfile.write(self.server.blob)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        if not self._check_auth():
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        self.server.blob = self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def test_private_rootfs_cache_read_write_roundtrip_and_404_cold_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = tmp_path / "scrub.json"
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(manifest))
+    # Force pure-Python tar.gz fallback for portable cross-platform roundtrip testing.
+    monkeypatch.setattr(stage_rootfs.shutil, "which", lambda _name: None)
+
+    server = _PrivateCacheServer(expected_auth="Bearer secret-cache-token")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/macos-rootfs.tar.zst"
+    headers_raw = "Authorization: Bearer secret-cache-token"
+
+    try:
+        work_dir = tmp_path / "work"
+        cold_root = work_dir / "cold-root"
+        (cold_root / "private" / "var").mkdir(parents=True)
+        (cold_root / ".system-volume").write_text("macOS-base\n", encoding="utf-8")
+        (cold_root / "private" / "var" / ".data-volume").write_text("data-ok\n", encoding="utf-8")
+
+        # 1. Cold HTTP 404 returns False so staging falls back cleanly to IPSW unpack.
+        assert (
+            stage_rootfs.restore_private_rootfs_cache(
+                url, tmp_path / "miss-root", work_dir, headers_raw=headers_raw
+            )
+            is False
+        )
+
+        # 2. HTTP PUT uploads the base rootfs snapshot to the user's private URL.
+        uploaded_bytes = stage_rootfs.upload_private_rootfs_cache(
+            url, cold_root, work_dir, headers_raw=headers_raw
+        )
+        assert uploaded_bytes > 0
+        assert server.blob is not None and len(server.blob) == uploaded_bytes
+
+        # 3. Warm HTTP GET restores the snapshot directly into a fresh root_dir.
+        warm_root = work_dir / "warm-root"
+        assert (
+            stage_rootfs.restore_private_rootfs_cache(
+                url, warm_root, work_dir, headers_raw=headers_raw
+            )
+            is True
+        )
+        assert (warm_root / ".system-volume").read_text(encoding="utf-8") == "macOS-base\n"
+        assert (
+            warm_root / "private" / "var" / ".data-volume"
+        ).read_text(encoding="utf-8") == "data-ok\n"
+
+        # Verify temp cache transfer paths were registered in post.mjs scrub manifest.
+        scrub_data = json.loads(manifest.read_text(encoding="utf-8"))
+        assert any("private-rootfs" in p for p in scrub_data["scrub_paths"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_prepare_cocoapods_prefers_bundle_exec_and_preserves_pods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_run(cmd, cwd=None, check=True, **_kwargs):
+        calls.append((list(cmd), str(cwd)))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(prepare_host_deps.subprocess, "run", fake_run)
+
+    # 1. No Podfile -> clean no-op.
+    empty_proj = tmp_path / "no-pods"
+    empty_proj.mkdir()
+    res_empty = prepare_host_deps.prepare_cocoapods(empty_proj)
+    assert res_empty.executed is False
+
+    # 2. React Native / Flutter ios/Podfile + Gemfile -> bundle exec pod install.
+    rn_proj = tmp_path / "rn-app"
+    (rn_proj / "ios" / "Pods").mkdir(parents=True)
+    (rn_proj / "ios" / "Podfile").write_text("platform :ios, '16.0'\n", encoding="utf-8")
+    (rn_proj / "Gemfile").write_text("gem 'cocoapods'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        prepare_host_deps.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in ("bundle", "pod") else None,
+    )
+    res_bundle = prepare_host_deps.prepare_cocoapods(rn_proj)
+    assert res_bundle.executed is True
+    assert res_bundle.command == ("/usr/bin/bundle", "exec", "pod", "install")
+    assert calls[-1][1] == str((rn_proj / "ios").resolve())
+    assert (rn_proj / "ios" / "Pods").is_dir()
+
+    # 3. Direct Podfile without Gemfile -> pod install.
+    plain_proj = tmp_path / "plain-ios"
+    plain_proj.mkdir()
+    (plain_proj / "Podfile").write_text("platform :ios, '16.0'\n", encoding="utf-8")
+    res_pod = prepare_host_deps.prepare_cocoapods(plain_proj)
+    assert res_pod.executed is True
+    assert res_pod.command == ("/usr/bin/pod", "install")
+
+
+def test_prepare_xcodegen_default_2_49_1_and_tauri_spec_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert prepare_host_deps.DEFAULT_XCODEGEN_VERSION == "2.49.1"
+
+    tauri_proj = tmp_path / "tauri-app"
+    spec_dir = tauri_proj / "src-tauri" / "gen" / "apple"
+    spec_dir.mkdir(parents=True)
+    spec_file = spec_dir / "project.yml"
+    spec_file.write_text("name: TauriApp\n", encoding="utf-8")
+
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_run(cmd, cwd=None, check=True, **_kwargs):
+        calls.append((list(cmd), str(cwd)))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(prepare_host_deps.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        prepare_host_deps.shutil,
+        "which",
+        lambda name: "/usr/local/bin/xcodegen" if name == "xcodegen" else None,
+    )
+
+    res = prepare_host_deps.prepare_xcodegen(tauri_proj)
+    assert res.executed is True
+    assert res.version == "2.49.1"
+    assert res.spec_path == spec_file.resolve()
+    assert res.command == (
+        str(Path("/usr/local/bin/xcodegen")),
+        "generate",
+        "--spec",
+        str(spec_file.resolve()),
+    )
+    assert calls[-1][1] == str(spec_dir.resolve())
