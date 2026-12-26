@@ -665,6 +665,19 @@ def test_test_binary_zero_xcode_flow_and_crash_symbolication(
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FakeProc)
     monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
     monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
+    monkeypatch.setattr(
+        "src.ipa_audit_and_upload.find_llvm_symbolizer",
+        lambda *a, **k: "/usr/bin/llvm-symbolizer-21",
+    )
+    monkeypatch.setattr(
+        "src.ipa_audit_and_upload.subprocess.run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout="rust_unit_tests::panicking_test\nsrc/lib.rs:42:5\n\n",
+            stderr="",
+        ),
+    )
     monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "tb_scrub.json"))
     summary_file = tmp_path / "tb_summary.md"
     result = run_test_binary(
@@ -679,6 +692,8 @@ def test_test_binary_zero_xcode_flow_and_crash_symbolication(
     assert (root_dir / "private" / "tmp" / "test-bin").is_file()
     assert Path(result["log_path"]).is_file()
     assert "rust_unit_tests" in result["symbolicated_summary"]
+    assert "rust_unit_tests::panicking_test" in result["symbolicated_summary"]
+    assert "src/lib.rs:42:5" in result["symbolicated_summary"]
     assert "Crash Symbolication Summary" in summary_file.read_text(encoding="utf-8")
 
 
@@ -925,6 +940,7 @@ def test_boot_and_test_end_to_end_audio_and_crash_assertions(
 
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FakeBootProc)
     monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_run)
+    monkeypatch.setattr("src.ipa_audit_and_upload.subprocess.run", fake_run)
     monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
     monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
     monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "boot_scrub.json"))
