@@ -2,6 +2,24 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.0.2]
+
+### English
+
+Disk headroom and post-job scrub observability fixes verified on standard 72 GB GitHub-hosted `ubuntu-24.04-arm` runners:
+
+#### Fixed & Improved
+- **Runner Disk Space Reclamation for Runtime Sub-Actions (`free-disk-space: "true"`)**: Added `free-disk-space` (default `"true"`) to `actions/test-binary` and `actions/boot-and-test`, and expanded `reclaim_disk_space()` to remove additional bulky preinstalled `ubuntu-24.04-arm` toolchains (`/usr/local/.ghcup`, `/usr/share/swift`, `/usr/local/share/boost`, `/opt/az`, `/usr/share/miniconda`, `/usr/local/share/chromium`, `/opt/microsoft`) with before/after GiB telemetry—preventing `ENOSPC` during ~34 GB peak macOS IPSW staging on standard 72 GB runners.
+- **Verifiable Post-Job Scrub Audit Logging (`dist/post.mjs`)**: Added explicit `Post scrub verified: <work-dir> removed=true` audit logging after work-directory cleanup so `/tmp/idroid-work` removal is directly verifiable in GitHub Actions logs.
+
+### 简体中文
+
+针对标准 72 GB GitHub 托管 `ubuntu-24.04-arm` Runner 的磁盘余量与清理可观测性优化：
+
+#### 修复与改进
+- **运行测试子 Action 磁盘清理与扩容（`free-disk-space: "true"`）**：为 `actions/test-binary` 与 `actions/boot-and-test` 新增 `free-disk-space` 参数（默认 `"true"`），并扩展 `reclaim_disk_space()` 清理更多 `ubuntu-24.04-arm` 预装大型工具链（`/usr/local/.ghcup`、`/usr/share/swift`、`/usr/local/share/boost`、`/opt/az`、`/usr/share/miniconda`、`/usr/local/share/chromium`、`/opt/microsoft`）同时输出清理前后 GiB 可用空间遥测，彻底避免标准 72 GB Runner 在约 34 GB macOS IPSW 峰值解包阶段触发 `ENOSPC`。
+- **Post 阶段清理可验证日志（`dist/post.mjs`）**：在临时工作目录删除完成后显式输出 `Post scrub verified: <work-dir> removed=true` 审计日志，便于直接在 GitHub Actions 日志中确认 `/tmp/idroid-work` 已彻底清除。
+
 ## [v1.0.1]
 
 ### English

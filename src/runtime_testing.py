@@ -34,6 +34,7 @@ from src.preflight import (
     get_bool_input,
     get_host_arch,
     get_input,
+    reclaim_disk_space,
     register_guest_process,
     register_scrub_path,
     set_github_output,
@@ -914,6 +915,7 @@ def run_test_binary(
     rootfs_cache_read_url: str = "",
     rootfs_cache_write_url: str = "",
     rootfs_cache_headers: str = "",
+    free_disk_space: bool = True,
     timeout_minutes: float = 15.0,
     work_dir: str | Path = "/tmp/idroid-work",
     summary_path: str | Path | None = None,
@@ -932,6 +934,14 @@ def run_test_binary(
 
     parsed_args = shlex.split(binary_args) if binary_args.strip() else []
     parsed_env = parse_env_vars_input(env_vars) if env_vars.strip() else {}
+
+    if staged_env is None:
+        reclaimed = reclaim_disk_space(enabled=free_disk_space)
+        if reclaimed:
+            print(
+                f"[runtime_testing] Reclaimed runner directories: {', '.join(reclaimed)}",
+                flush=True,
+            )
 
     env = staged_env or stage_runtime_rootfs(
         work_dir=work_dir,
@@ -1826,6 +1836,7 @@ def run_boot_and_test(
     rootfs_cache_read_url: str = "",
     rootfs_cache_write_url: str = "",
     rootfs_cache_headers: str = "",
+    free_disk_space: bool = True,
     timeout_minutes: float = 30.0,
     work_dir: str | Path = "/tmp/idroid-work",
     summary_path: str | Path | None = None,
@@ -1844,6 +1855,14 @@ def run_boot_and_test(
     os_log_path = out_dir / "os_log.txt"
 
     is_real_boot = staged_env is None
+    if is_real_boot:
+        reclaimed = reclaim_disk_space(enabled=free_disk_space)
+        if reclaimed:
+            print(
+                f"[runtime_testing] Reclaimed runner directories: {', '.join(reclaimed)}",
+                flush=True,
+            )
+
     env = staged_env or stage_runtime_rootfs(
         work_dir=work_dir,
         system=sys_key,
@@ -2057,6 +2076,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rootfs_cache_read_url=get_input("rootfs-cache-read-url", ""),
             rootfs_cache_write_url=get_input("rootfs-cache-write-url", ""),
             rootfs_cache_headers=get_input("rootfs-cache-headers", ""),
+            free_disk_space=get_bool_input("free-disk-space", default=True),
             timeout_minutes=float(get_input("timeout-minutes", "15")),
             work_dir=get_input("work-dir", "/tmp/idroid-work"),
         )
@@ -2087,6 +2107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rootfs_cache_read_url=get_input("rootfs-cache-read-url", ""),
         rootfs_cache_write_url=get_input("rootfs-cache-write-url", ""),
         rootfs_cache_headers=get_input("rootfs-cache-headers", ""),
+        free_disk_space=get_bool_input("free-disk-space", default=True),
         timeout_minutes=float(get_input("timeout-minutes", "30")),
         work_dir=get_input("work-dir", "/tmp/idroid-work"),
     )

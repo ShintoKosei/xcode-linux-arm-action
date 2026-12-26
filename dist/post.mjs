@@ -317,6 +317,9 @@ function main() {
   for (const wd of state.workDirs) {
     if (!blockedWorkDirs.has(wd)) {
       safeRemove(wd);
+      console.log(`[xcode-linux-arm-action] Post scrub verified: ${wd} removed=${!fs.existsSync(wd)}`);
+    } else {
+      console.warn(`[xcode-linux-arm-action] Post scrub skipped: ${wd} unmountBlocked=true`);
     }
   }
   for (const manifest of manifestCandidates) {

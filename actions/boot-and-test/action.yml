@@ -26,6 +26,10 @@ inputs:
     description: "Optional explicit official Apple CDN Restore .ipsw URL for selective HTTP Range staging."
     required: false
     default: ""
+  free-disk-space:
+    description: "Reclaim bulky preinstalled runner toolchains before staging Apple runtime rootfs."
+    required: false
+    default: "true"
   app-path:
     description: "Optional path to an .ipa archive or .app bundle to install and launch inside the guest OS."
     required: false

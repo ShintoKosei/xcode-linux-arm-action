@@ -26,7 +26,14 @@ DEFAULT_RECLAIM_PATHS = (
     "/usr/share/dotnet",
     "/usr/local/lib/android",
     "/opt/ghc",
+    "/usr/local/.ghcup",
     "/opt/hostedtoolcache/CodeQL",
+    "/usr/share/swift",
+    "/usr/local/share/boost",
+    "/opt/az",
+    "/usr/share/miniconda",
+    "/usr/local/share/chromium",
+    "/opt/microsoft",
 )
 
 
@@ -339,6 +346,12 @@ def reclaim_disk_space(
 
     target_paths = list(paths) if paths is not None else list(DEFAULT_RECLAIM_PATHS)
     removed: list[str] = []
+    before_free: int | None = None
+    if os.name == "posix" and paths is None:
+        try:
+            before_free = shutil.disk_usage("/").free
+        except OSError:
+            before_free = None
 
     for raw_path in target_paths:
         path = Path(raw_path)
@@ -362,5 +375,19 @@ def reclaim_disk_space(
                     removed.append(str(path))
         except OSError:
             continue
+
+    if removed and before_free is not None:
+        try:
+            after_free = shutil.disk_usage("/").free
+            before_gib = before_free / (1024.0**3)
+            after_gib = after_free / (1024.0**3)
+            delta_gib = max(0.0, after_gib - before_gib)
+            print(
+                f"[preflight] Disk free on /: {before_gib:.2f} GiB -> {after_gib:.2f} GiB "
+                f"(+{delta_gib:.2f} GiB reclaimed)",
+                flush=True,
+            )
+        except OSError:
+            pass
 
     return removed

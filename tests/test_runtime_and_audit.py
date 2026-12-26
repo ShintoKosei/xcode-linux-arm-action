@@ -866,10 +866,30 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
 
 
 def test_sub_action_manifests_are_node24_with_shared_post() -> None:
+    from src.preflight import DEFAULT_RECLAIM_PATHS
+
+    for expected_path in (
+        "/usr/share/dotnet",
+        "/usr/local/lib/android",
+        "/opt/ghc",
+        "/usr/local/.ghcup",
+        "/opt/hostedtoolcache/CodeQL",
+        "/usr/share/swift",
+        "/usr/local/share/boost",
+        "/opt/az",
+        "/usr/share/miniconda",
+        "/usr/local/share/chromium",
+        "/opt/microsoft",
+    ):
+        assert expected_path in DEFAULT_RECLAIM_PATHS
+    assert "/usr/lib/jvm" not in DEFAULT_RECLAIM_PATHS
+    assert "/opt/hostedtoolcache/idroid" not in DEFAULT_RECLAIM_PATHS
+
     for rel in ("actions/test-binary/action.yml", "actions/boot-and-test/action.yml"):
         data = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
         assert data["author"] == "ShintoKosei"
         assert 1 <= len(data["description"]) <= 125
+        assert data["inputs"]["free-disk-space"]["default"] == "true"
         assert data["runs"]["using"] == "node24"
         assert data["runs"]["post"] == "../../dist/post.mjs"
         main_target = (REPO_ROOT / rel).parent / data["runs"]["main"]

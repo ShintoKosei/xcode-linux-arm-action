@@ -99,6 +99,8 @@ def test_post_mjs_kills_lingering_process_and_wipes_all_secrets(tmp_path: Path) 
 
         assert not _is_process_alive(dummy_proc), "Expected dist/post.mjs to kill dummy process"
         assert not work_dir.exists(), "Expected work-dir to be wiped"
+        assert "Post scrub verified:" in res.stdout
+        assert f"{work_dir} removed=true" in res.stdout
         assert not cookies_file.exists(), "Expected isolated cookies.json to be wiped"
         assert not secret_p12.exists(), "Expected temporary .p12 to be wiped"
         assert not secret_prov.exists(), "Expected temporary .mobileprovision to be wiped"
