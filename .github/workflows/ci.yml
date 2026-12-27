@@ -243,6 +243,69 @@ jobs:
               print(f"ARTIFACT_SIZE: {label} {size} bytes ({mib_str} MiB)")
           PY
 
+      - name: Live compile, link, and ad-hoc sign guest boot helper (idroid-installd)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import sys
+
+          sys.path.insert(0, str(pathlib.Path.cwd()))
+          from src.ipa_audit_and_upload import extract_macho_entitlements
+          from src.package_ipa import verify_macho_binary
+          from src.runtime_testing import _compile_and_install_guest_boot_helper
+
+          base = pathlib.Path("/tmp/idroid-ci/guest-helper-ci")
+          root_dir = base / "root"
+          work_dir = base / "work"
+          root_dir.mkdir(parents=True, exist_ok=True)
+          work_dir.mkdir(parents=True, exist_ok=True)
+
+          marker = base / "fwprep-args.txt"
+          dummy_fwprep = base / "fwprep-stub.sh"
+          dummy_fwprep.write_text(
+              "#!/usr/bin/env bash\n"
+              "set -euo pipefail\n"
+              f"printf '%s\\n' \"$*\" > '{marker}'\n",
+              encoding="utf-8",
+          )
+          os.chmod(dummy_fwprep, 0o755)
+
+          installd = _compile_and_install_guest_boot_helper(
+              root_dir,
+              work_dir,
+              system="ios",
+              fwprep_path=dummy_fwprep,
+          )
+          expected = root_dir / "usr" / "libexec" / "idroid-installd"
+          assert installd == expected and installd.is_file(), f"Missing {expected}"
+
+          macho = verify_macho_binary(
+              installd,
+              require_code_signature=True,
+              require_arm64=True,
+          )
+          assert macho.has_arm64, "idroid-installd is not an arm64 Mach-O"
+          assert macho.has_code_signature and macho.has_superblob, (
+              "idroid-installd missing LC_CODE_SIGNATURE SuperBlob"
+          )
+
+          entitlements = extract_macho_entitlements(installd.read_bytes())
+          assert entitlements.get("platform-application") is True, (
+              f"Missing platform-application entitlement: {entitlements}"
+          )
+          fwprep_args = marker.read_text(encoding="utf-8").strip()
+          assert fwprep_args == f"job -root {root_dir}", f"Unexpected fwprep args: {fwprep_args!r}"
+
+          size = installd.stat().st_size
+          print(
+              f"Verified live idroid-installd: {installd} ({size} bytes, arm64, "
+              f"LC_CODE_SIGNATURE=ok, platform-application=True, entitlements={len(entitlements)})"
+          )
+          PY
+
   xcodebuild-smoke:
     name: Headless xcodebuild Smoke Test (SwiftUI -> Signed IPA)
     runs-on: ubuntu-24.04-arm

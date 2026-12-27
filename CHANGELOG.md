@@ -2,6 +2,24 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.0.3]
+
+### English
+
+Real-runner `ubuntu-24.04-arm` Stage 3 iOS boot helper linking and diagnostics fixes:
+
+#### Fixed & Improved
+- **Cross-Link `idroid-installd` on Linux ARM64 (`dyld_stub_binder` + Live CI Check)**: Added the missing `dyld_stub_binder` export to the zero-Xcode `libSystem.B.tbd` stub used when cross-linking `src/guest_boot_helper.c` (`idroid-installd`) with `ld64.lld` on Linux ARM64, and added a fast live `ubuntu-24.04-arm` compile/link/ad-hoc-sign CI verification step in `.github/workflows/ci.yml` asserting valid `arm64` Mach-O, `LC_CODE_SIGNATURE`, and `platform-application` entitlement.
+- **First-Boot Headroom & Guaranteed Failure `os_log.txt` Diagnostics**: Raised first-boot panel port readiness timeout to `180s` for 2-vCPU cloud runners, included recent guest `os_log` tail lines in premature exit/timeout errors, and ensured `os_log.txt` is always flushed in `finally` for failure artifact inspection.
+
+### 简体中文
+
+针对 `ubuntu-24.04-arm` 真实 Runner Stage 3 iOS 启动助手链接与失败诊断的关键修复：
+
+#### 修复与改进
+- **修复 Linux ARM64 交叉链接 `idroid-installd`（补齐 `dyld_stub_binder` 并加入实时 CI 校验）**：在零 Xcode 交叉链接 `src/guest_boot_helper.c`（`idroid-installd`）所使用的 `libSystem.B.tbd` 桩文件中补齐缺失的 `dyld_stub_binder` 导出符号，并在 `.github/workflows/ci.yml` 的 `ubuntu-24.04-arm` 任务中新增实时编译、链接与签名校验步骤，断言产物为合法 `arm64` Mach-O、具备 `LC_CODE_SIGNATURE` 并嵌入 `platform-application` 权限。
+- **提升首次启动宽限与兜底 `os_log.txt` 故障诊断**：将首次启动面板端口就绪等待超时提升至 `180s` 以适配 2-vCPU 云端 Runner，在提前退出或超时报错中附带最新 guest `os_log` 尾部日志，并确保在 `finally` 中始终落盘 `os_log.txt` 以便上传排查。
+
 ## [v1.0.2]
 
 ### English

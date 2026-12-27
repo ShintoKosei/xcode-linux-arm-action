@@ -51,6 +51,7 @@ from src.package_ipa import (
     MH_MAGIC_64,
 )
 from src.runtime_testing import (
+    _LIBSYSTEM_TBD,
     RuntimeEnvironment,
     SYSTEM_PROFILES,
     UiAction,
@@ -59,6 +60,8 @@ from src.runtime_testing import (
     _prepare_root_dir_for_device,
     _resolve_panel_script,
     _resolve_sym_script,
+    _wait_for_boot_ready,
+    _wait_for_panel_port,
     build_boot_ikernel_command,
     build_panel_command,
     build_panel_env,
@@ -1416,3 +1419,92 @@ def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
     (cache_dir / "tools" / "panel.py").unlink()
     resolve_or_build_idroid(work_dir, cache_ikernel=True, ikernel_cache_dir=str(cache_dir))
     assert called_build == [True]
+
+
+def test_libsystem_tbd_exports_dyld_stub_binder_and_os_log_flushed_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. dyld_stub_binder MUST be exported without a leading underscore for ld64.lld lazy binding
+    assert "- dyld_stub_binder\n" in _LIBSYSTEM_TBD
+    assert "- _dyld_stub_binder\n" not in _LIBSYSTEM_TBD
+
+    # 2. _wait_for_panel_port and _wait_for_boot_ready include os_log tail on premature guest exit
+    class _ExitedProc:
+        def poll(self) -> int:
+            return 139
+
+    sample_log = [f"guest line {i}\n" for i in range(40)]
+    with pytest.raises(RuntimeError) as exc_panel:
+        _wait_for_panel_port(1, _ExitedProc(), timeout=2.0, os_log_lines=sample_log)
+    assert "guest line 39" in str(exc_panel.value)
+    assert "guest line 0" not in str(exc_panel.value)
+
+    with pytest.raises(RuntimeError) as exc_ready:
+        _wait_for_boot_ready(tmp_path, _ExitedProc(), timeout=2.0, os_log_lines=sample_log)
+    assert "guest line 39" in str(exc_ready.value)
+
+    # 3. run_boot_and_test flushes os_log.txt in finally even when a UI action raises CalledProcessError
+    work_dir = tmp_path / "fail_work"
+    root_dir = work_dir / "root"
+    root_dir.mkdir(parents=True)
+    ikernel_path = work_dir / "bin" / "ikernel"
+    fwprep_path = work_dir / "bin" / "fwprep"
+    panel_script = work_dir / "iDroid-src" / "tools" / "panel.py"
+    for p in (ikernel_path, fwprep_path, panel_script):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+
+    fake_env = RuntimeEnvironment(
+        work_dir=work_dir,
+        root_dir=root_dir,
+        ikernel_path=ikernel_path,
+        fwprep_path=fwprep_path,
+        system="ios",
+        device_model="iPhone14,7",
+        panel_script=panel_script,
+        sym_script=None,
+        proxy_env={},
+    )
+
+    class _FailActionBootProc:
+        pid = 616161
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.stdout = io.StringIO("boot diagnostic line A\nboot diagnostic line B\n")
+            self._rc: int | None = None
+
+        def poll(self) -> int | None:
+            return self._rc
+
+        def wait(self, timeout: float | None = None) -> int:
+            self._rc = 0
+            return 0
+
+        def kill(self) -> None:
+            self._rc = -9
+
+    def failing_panel_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FailActionBootProc)
+    monkeypatch.setattr("src.runtime_testing.subprocess.run", failing_panel_run)
+    monkeypatch.setattr("src.runtime_testing._is_posix_host", lambda: False)
+    monkeypatch.setattr("src.runtime_testing.os.getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr("src.runtime_testing._kill_proc_group", lambda proc: proc.kill())
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "fail_scrub.json"))
+
+    out_dir = tmp_path / "fail_artifacts"
+    with pytest.raises(subprocess.CalledProcessError):
+        run_boot_and_test(
+            system="ios",
+            ui_script="shot fail.png\n",
+            output_dir=out_dir,
+            work_dir=work_dir,
+            staged_env=fake_env,
+        )
+
+    os_log_file = out_dir / "os_log.txt"
+    assert os_log_file.is_file(), "os_log.txt MUST be written in finally even on UI action failure"
+    log_content = os_log_file.read_text(encoding="utf-8")
+    assert "boot diagnostic line A" in log_content
+    assert "boot diagnostic line B" in log_content

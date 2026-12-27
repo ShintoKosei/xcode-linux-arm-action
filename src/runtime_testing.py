@@ -230,6 +230,7 @@ exports:
       - _usleep
       - ___stack_chk_fail
       - ___stack_chk_guard
+      - dyld_stub_binder
 ...
 """
 
@@ -1778,23 +1779,51 @@ def _allocate_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_panel_port(port: int, proc: subprocess.Popen, timeout: float) -> None:
+def _format_os_log_tail(
+    os_log_lines: Sequence[str] | None,
+    max_lines: int = 30,
+) -> str:
+    if not os_log_lines:
+        return ""
+    tail = "".join(os_log_lines[-max_lines:]).strip()
+    if not tail:
+        return ""
+    return f"\n--- Guest os_log tail (last {min(len(os_log_lines), max_lines)} lines) ---\n{tail}"
+
+
+def _wait_for_panel_port(
+    port: int,
+    proc: subprocess.Popen,
+    timeout: float,
+    *,
+    os_log_lines: Sequence[str] | None = None,
+) -> None:
     deadline = time.monotonic() + max(1.0, timeout)
     while time.monotonic() < deadline:
         rc = proc.poll()
         if rc is not None:
+            tail = _format_os_log_tail(os_log_lines)
             raise RuntimeError(
-                f"ikernel guest exited prematurely (code {rc}) before panel port {port} became ready."
+                f"ikernel guest exited prematurely (code {rc}) before panel port {port} became ready.{tail}"
             )
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=1.0):
                 return
         except OSError:
             time.sleep(0.5)
-    raise TimeoutError(f"Timed out waiting for iDroid panel server on 127.0.0.1:{port}")
+    tail = _format_os_log_tail(os_log_lines)
+    raise TimeoutError(
+        f"Timed out waiting for iDroid panel server on 127.0.0.1:{port} after {timeout:.1f}s.{tail}"
+    )
 
 
-def _wait_for_boot_ready(root_dir: Path, proc: subprocess.Popen, timeout: float) -> bool:
+def _wait_for_boot_ready(
+    root_dir: Path,
+    proc: subprocess.Popen,
+    timeout: float,
+    *,
+    os_log_lines: Sequence[str] | None = None,
+) -> bool:
     ready_file = root_dir / "private" / "var" / "idroid" / "boot-ready"
     deadline = time.monotonic() + max(1.0, timeout)
     while time.monotonic() < deadline:
@@ -1802,8 +1831,9 @@ def _wait_for_boot_ready(root_dir: Path, proc: subprocess.Popen, timeout: float)
             return True
         rc = proc.poll()
         if rc is not None:
+            tail = _format_os_log_tail(os_log_lines)
             raise RuntimeError(
-                f"ikernel guest exited prematurely (code {rc}) before guest boot-ready signal."
+                f"ikernel guest exited prematurely (code {rc}) before guest boot-ready signal.{tail}"
             )
         time.sleep(0.5)
     print(
@@ -1945,13 +1975,19 @@ def run_boot_and_test(
 
         if is_real_boot:
             remaining = deadline - time.monotonic()
-            _wait_for_panel_port(panel_port, boot_proc, timeout=min(60.0, max(5.0, remaining)))
+            _wait_for_panel_port(
+                panel_port,
+                boot_proc,
+                timeout=min(180.0, max(5.0, remaining * 0.5)),
+                os_log_lines=os_log_lines,
+            )
             if plan["helper_installed"]:
                 remaining = deadline - time.monotonic()
                 _wait_for_boot_ready(
                     env.root_dir,
                     boot_proc,
                     timeout=min(120.0, max(5.0, remaining * 0.6)),
+                    os_log_lines=os_log_lines,
                 )
             if panel_script.is_file():
                 subprocess.run(
@@ -1983,9 +2019,11 @@ def run_boot_and_test(
     finally:
         _kill_proc_group(boot_proc)
         log_thread.join(timeout=2.0)
-
-    os_log_text = "".join(os_log_lines)
-    os_log_path.write_text(os_log_text, encoding="utf-8")
+        os_log_text = "".join(os_log_lines)
+        try:
+            os_log_path.write_text(os_log_text, encoding="utf-8")
+        except OSError:
+            pass
 
     # Crash detection & symbolication
     guest_crash_text = _collect_guest_crash_logs(env.root_dir)
