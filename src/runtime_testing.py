@@ -213,6 +213,7 @@ exports:
       - _fclose
       - _fgets
       - _fopen
+      - _fputc
       - _fwrite
       - _getenv
       - _memcpy
