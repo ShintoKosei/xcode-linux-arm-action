@@ -2,6 +2,28 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.1.2] - 2026-12-27
+
+### English
+
+Fixes 4 headless iOS 27 `.ipa` installation, code-signing, launch, and diagnostic issues in `actions/boot-and-test` (`src/guest_boot_helper.c` and `src/runtime_testing.py`):
+
+#### Fixed
+- **iOS 27 MobileContainerManager class & 3-arg CS info signature (`src/guest_boot_helper.c`)**: Probe `MCMAppContainer` first with fallback to `MCMAppBundleContainer`, and fix `container_set_code_signing_info_for_identifier` to `(const char *identifier, xpc_object_t info, xpc_object_t opts)`.
+- **Always re-sign staged `.app` bundles bottom-up (`src/runtime_testing.py`)**: Stop skipping pre-signed ad-hoc `.ipa`s in `_sign_staged_app_for_boot`; ensure `0o755` permissions and sign `Frameworks/*.dylib`, `Frameworks/*.framework`, `PlugIns/*.appex`, and the main `.app` with `application-identifier: IDROIDAPPS.<bundle_id>` and `keychain-access-groups: ["IDROIDAPPS.<bundle_id>"]` (merging `com.apple.security.application-groups` when provided).
+- **LaunchServices dual rebuild & foreground-verified launch (`src/guest_boot_helper.c`, `src/runtime_testing.py`)**: Check `applicationIsInstalled:` after `_LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:NO user:NO` and retry with `user:YES` if needed; verify foreground launch via `SBSCopyFrontmostApplicationDisplayIdentifier` (up to `60 × 0.5s` retries) plus a `1.5s` first-frame buffer before writing `/private/var/idroid/boot-ready`; bump `_wait_for_boot_ready` timeout cap to `150s`.
+- **Guest black-box diagnostics (`install-diag.log`)**: Record every install/rebuild/launch step and `errno` (`- ___error` exported in `_LIBSYSTEM_TBD`) to `/private/var/idroid/install-diag.log`, clear stale logs before each boot, copy to `output-dir/install-diag.log`, and print it unconditionally in `finally:`.
+
+### 简体中文
+
+修复无头 iOS 27 下 `actions/boot-and-test`（`src/guest_boot_helper.c` 与 `src/runtime_testing.py`）安装、重签、前台拉起与诊断日志的 4 个根因缺陷：
+
+#### 修复
+- **iOS 27 容器类名与 3 参数签名修复（`src/guest_boot_helper.c`）**：优先探测 `MCMAppContainer` 并兼容回退 `MCMAppBundleContainer`；修正 `container_set_code_signing_info_for_identifier` 函数签名为 `(const char *identifier, xpc_object_t info, xpc_object_t opts)`。
+- **始终自底向上重签暂存 `.app`（`src/runtime_testing.py`）**：不再跳过已预签名的 ad-hoc `.ipa`；统一补齐 `0o755` 权限并按 `Frameworks/*.dylib` → `Frameworks/*.framework` → `PlugIns/*.appex` → 主 `.app` 顺序注入 `application-identifier: IDROIDAPPS.<bundle_id>` 与 `keychain-access-groups`（若指定 `app-groups` 则合并）。
+- **LaunchServices 双重建与前台核验启动（`src/guest_boot_helper.c`、`src/runtime_testing.py`）**：先执行 `(YES, NO, NO)` 重建并通过 `applicationIsInstalled:` 校验，未注册时补做 `(YES, NO, YES)`；通过 `SBSCopyFrontmostApplicationDisplayIdentifier` 轮询最多 `60 × 0.5s` 确认目标应用进入前台并等待 `1.5s` 首帧渲染后才写入 `boot-ready`，同时将 `_wait_for_boot_ready` 上限放宽至 `150s`。
+- **黑盒安装诊断日志（`install-diag.log`）**：将每一步状态与 `errno`（`_LIBSYSTEM_TBD` 补充导出 `- ___error`）写入 `/private/var/idroid/install-diag.log`，每次启动前清理旧日志，`finally:` 中无条件复制到 `output-dir/install-diag.log` 并打印。
+
 ## [v1.1.1] - 2026-12-27
 
 ### English

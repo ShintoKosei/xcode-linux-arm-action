@@ -228,6 +228,7 @@ exports:
       - _strncmp
       - _strtod
       - _usleep
+      - ___error
       - ___stack_chk_fail
       - ___stack_chk_guard
       - dyld_stub_binder
@@ -1555,67 +1556,112 @@ def _sign_staged_app_for_boot(
     bundle_id: str,
     app_groups: Sequence[str],
 ) -> None:
-    """Ad-hoc sign unsigned Mach-Os or re-sign with App Groups entitlements on POSIX hosts."""
+    """Always re-sign staged app bottom-up with IDROIDAPPS.<bundle_id> entitlements on POSIX hosts."""
     if not _is_posix_host():
         return
 
+    def _safe_chmod(path: Path, mode: int) -> None:
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+
+    _safe_chmod(staged_app_dir.parent, 0o755)
+    _safe_chmod(staged_app_dir, 0o755)
+
     info = _read_app_info_plist(staged_app_dir)
     exec_name = str(info.get("CFBundleExecutable") or "").strip()
-    main_exec = staged_app_dir / exec_name if exec_name else None
+    if exec_name and (staged_app_dir / exec_name).is_file():
+        _safe_chmod(staged_app_dir / exec_name, 0o755)
 
-    needs_sign = bool(app_groups)
-    if not needs_sign and main_exec is not None and main_exec.is_file():
-        try:
-            needs_sign = not parse_macho_bytes(main_exec.read_bytes()).has_code_signature
-        except ValueError:
-            needs_sign = False
+    frameworks_dir = staged_app_dir / "Frameworks"
+    if frameworks_dir.is_dir():
+        _safe_chmod(frameworks_dir, 0o755)
+        for dylib in frameworks_dir.rglob("*.dylib"):
+            if not dylib.is_symlink() and dylib.is_file():
+                _safe_chmod(dylib, 0o755)
+        for fw in sorted(frameworks_dir.glob("*.framework")):
+            if fw.is_dir():
+                _safe_chmod(fw, 0o755)
+                fw_info = _read_app_info_plist(fw)
+                fw_exec = str(fw_info.get("CFBundleExecutable") or fw.stem).strip()
+                if fw_exec and (fw / fw_exec).is_file():
+                    _safe_chmod(fw / fw_exec, 0o755)
 
-    if not needs_sign:
-        return
+    plugins_dir = staged_app_dir / "PlugIns"
+    if plugins_dir.is_dir():
+        _safe_chmod(plugins_dir, 0o755)
+        for appex in sorted(plugins_dir.glob("*.appex")):
+            if appex.is_dir():
+                _safe_chmod(appex, 0o755)
+                ext_info = _read_app_info_plist(appex)
+                ext_exec = str(ext_info.get("CFBundleExecutable") or appex.stem).strip()
+                if ext_exec and (appex / ext_exec).is_file():
+                    _safe_chmod(appex / ext_exec, 0o755)
+
+    clean_groups = [g.strip() for g in app_groups if g.strip()]
+
+    def _build_entitlements(app_bid: str) -> dict[str, Any]:
+        ent: dict[str, Any] = {
+            "application-identifier": f"IDROIDAPPS.{app_bid}",
+            "keychain-access-groups": [f"IDROIDAPPS.{app_bid}"],
+        }
+        if clean_groups:
+            ent["com.apple.security.application-groups"] = list(clean_groups)
+        return ent
 
     rcodesign_bin = ensure_rcodesign(work_dir)
     tmp_ent_dir = Path(tempfile.mkdtemp(prefix="idroid-app-ent-"))
     register_scrub_path(tmp_ent_dir, work_dir=work_dir)
     try:
-        # Sign PlugIns/*.appex first (bottom-up).
-        plugins_dir = staged_app_dir / "PlugIns"
+        # 1. Sign nested Frameworks/*.dylib (deepest first).
+        if frameworks_dir.is_dir():
+            dylibs = sorted(
+                (p for p in frameworks_dir.rglob("*.dylib") if not p.is_symlink() and p.is_file()),
+                key=lambda p: (len(p.parts), str(p)),
+                reverse=True,
+            )
+            for dylib in dylibs:
+                subprocess.run([str(rcodesign_bin), "sign", str(dylib)], check=True)
+
+            # 2. Sign nested Frameworks/*.framework.
+            for fw in sorted(frameworks_dir.glob("*.framework")):
+                if fw.is_dir():
+                    subprocess.run([str(rcodesign_bin), "sign", str(fw)], check=True)
+
+        # 3. Sign PlugIns/*.appex with IDROIDAPPS.<ext_bid> entitlements.
         if plugins_dir.is_dir():
             for appex in sorted(plugins_dir.glob("*.appex")):
                 if not appex.is_dir():
                     continue
                 ext_info = _read_app_info_plist(appex)
                 ext_bid = str(ext_info.get("CFBundleIdentifier") or f"{bundle_id}.{appex.stem}")
-                cmd = [str(rcodesign_bin), "sign"]
-                if app_groups:
-                    ext_ent = tmp_ent_dir / f"{appex.stem}.entitlements.plist"
-                    ext_ent.write_bytes(
-                        plistlib.dumps(
-                            {
-                                "application-identifier": f"IDROIDAPPS.{ext_bid}",
-                                "com.apple.security.application-groups": list(app_groups),
-                            },
-                            fmt=plistlib.FMT_XML,
-                        )
-                    )
-                    cmd.extend(["--entitlements-xml-path", str(ext_ent)])
-                cmd.append(str(appex))
-                subprocess.run(cmd, check=True)
-
-        main_cmd = [str(rcodesign_bin), "sign"]
-        if app_groups:
-            main_ent = tmp_ent_dir / "main.entitlements.plist"
-            main_ent.write_bytes(
-                plistlib.dumps(
-                    {
-                        "application-identifier": f"IDROIDAPPS.{bundle_id}",
-                        "com.apple.security.application-groups": list(app_groups),
-                    },
-                    fmt=plistlib.FMT_XML,
+                ext_ent = tmp_ent_dir / f"{appex.stem}.entitlements.plist"
+                ext_ent.write_bytes(plistlib.dumps(_build_entitlements(ext_bid), fmt=plistlib.FMT_XML))
+                subprocess.run(
+                    [
+                        str(rcodesign_bin),
+                        "sign",
+                        "--entitlements-xml-path",
+                        str(ext_ent),
+                        str(appex),
+                    ],
+                    check=True,
                 )
-            )
-            main_cmd.extend(["--entitlements-xml-path", str(main_ent)])
-        main_cmd.append(str(staged_app_dir))
-        subprocess.run(main_cmd, check=True)
+
+        # 4. Sign main .app with IDROIDAPPS.<bundle_id> entitlements.
+        main_ent = tmp_ent_dir / "main.entitlements.plist"
+        main_ent.write_bytes(plistlib.dumps(_build_entitlements(bundle_id), fmt=plistlib.FMT_XML))
+        subprocess.run(
+            [
+                str(rcodesign_bin),
+                "sign",
+                "--entitlements-xml-path",
+                str(main_ent),
+                str(staged_app_dir),
+            ],
+            check=True,
+        )
     finally:
         shutil.rmtree(tmp_ent_dir, ignore_errors=True)
 
@@ -1640,8 +1686,8 @@ def stage_boot_guest_plan(
     idroid_var_dir = root_dir / "private" / "var" / "idroid"
     idroid_var_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clear stale readiness markers from any previous boot in this rootfs.
-    for stale_name in ("boot-ready", "home-ready"):
+    # Clear stale readiness markers and diagnostic logs from any previous boot in this rootfs.
+    for stale_name in ("boot-ready", "home-ready", "install-diag.log"):
         stale = idroid_var_dir / stale_name
         if stale.exists():
             try:
@@ -1840,8 +1886,17 @@ def _wait_for_boot_ready(
                 f"ikernel guest exited prematurely (code {rc}) before guest boot-ready signal.{tail}"
             )
         time.sleep(0.5)
+    diag_file = root_dir / "private" / "var" / "idroid" / "install-diag.log"
+    diag_suffix = ""
+    if diag_file.is_file():
+        try:
+            diag_text = diag_file.read_text(encoding="utf-8", errors="replace").strip()
+            if diag_text:
+                diag_suffix = f"\n--- Guest install-diag.log ---\n{diag_text}\n--- End install-diag.log ---"
+        except OSError:
+            pass
     print(
-        f"[boot-and-test] Warning: timed out waiting for {ready_file}; continuing with ui-script.",
+        f"[boot-and-test] Warning: timed out waiting for {ready_file}; continuing with ui-script.{diag_suffix}",
         flush=True,
     )
     return False
@@ -1990,7 +2045,7 @@ def run_boot_and_test(
                 _wait_for_boot_ready(
                     env.root_dir,
                     boot_proc,
-                    timeout=min(120.0, max(5.0, remaining * 0.6)),
+                    timeout=min(150.0, max(5.0, remaining * 0.6)),
                     os_log_lines=os_log_lines,
                 )
             if panel_script.is_file():
@@ -2028,6 +2083,18 @@ def run_boot_and_test(
             os_log_path.write_text(os_log_text, encoding="utf-8")
         except OSError:
             pass
+        guest_diag_path = env.root_dir / "private" / "var" / "idroid" / "install-diag.log"
+        out_diag_path = out_dir / "install-diag.log"
+        if guest_diag_path.is_file():
+            try:
+                diag_text = guest_diag_path.read_text(encoding="utf-8", errors="replace")
+                out_diag_path.write_text(diag_text, encoding="utf-8")
+                print(
+                    f"--- Guest install-diag.log ---\n{diag_text.rstrip()}\n--- End install-diag.log ---",
+                    flush=True,
+                )
+            except OSError:
+                pass
 
     # Crash detection & symbolication
     guest_crash_text = _collect_guest_crash_logs(env.root_dir)
@@ -2066,11 +2133,13 @@ def run_boot_and_test(
         )
         exit_code = 1
 
+    out_diag_path = out_dir / "install-diag.log"
     return {
         "exit_code": exit_code,
         "screenshot_paths": screenshot_paths,
         "audio_path": latest_audio,
         "os_log_path": str(os_log_path),
+        "install_diag_path": str(out_diag_path) if out_diag_path.is_file() else "",
         "crash_detected": crash_detected,
         "symbolicated_summary": symbolicated_summary,
         "audio_check": audio_check,

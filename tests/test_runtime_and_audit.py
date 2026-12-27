@@ -61,6 +61,7 @@ from src.runtime_testing import (
     _prepare_root_dir_for_device,
     _resolve_panel_script,
     _resolve_sym_script,
+    _sign_staged_app_for_boot,
     _wait_for_boot_ready,
     _wait_for_panel_port,
     build_boot_ikernel_command,
@@ -1270,6 +1271,7 @@ def test_stage_boot_guest_plan_app_groups_watchos_skip_and_helper_compile(
     idroid_var.mkdir(parents=True)
     (idroid_var / "boot-ready").write_text("stale\n", encoding="utf-8")
     (idroid_var / "home-ready").write_text("stale\n", encoding="utf-8")
+    (idroid_var / "install-diag.log").write_text("stale diag\n", encoding="utf-8")
 
     sign_invocations: list[tuple[list[str], dict[str, Any]]] = []
 
@@ -1301,14 +1303,17 @@ def test_stage_boot_guest_plan_app_groups_watchos_skip_and_helper_compile(
     )
     assert not (idroid_var / "boot-ready").exists(), "Stale boot-ready must be cleared"
     assert not (idroid_var / "home-ready").exists(), "Stale home-ready must be cleared"
+    assert not (idroid_var / "install-diag.log").exists(), "Stale install-diag.log must be cleared"
     assert plan["bundle_id"] == "com.example.demo"
     assert plan["staged_app_guest"] == "/private/var/idroid/staged/DemoApp.app"
     assert len(sign_invocations) == 2  # DemoWidget.appex first, then DemoApp.app
     assert sign_invocations[0][0][-1].endswith("DemoWidget.appex")
     assert sign_invocations[0][1]["application-identifier"] == "IDROIDAPPS.com.example.demo.widget"
+    assert sign_invocations[0][1]["keychain-access-groups"] == ["IDROIDAPPS.com.example.demo.widget"]
     assert sign_invocations[0][1]["com.apple.security.application-groups"] == ["group.com.example.shared"]
     assert sign_invocations[1][0][-1].endswith("DemoApp.app")
     assert sign_invocations[1][1]["application-identifier"] == "IDROIDAPPS.com.example.demo"
+    assert sign_invocations[1][1]["keychain-access-groups"] == ["IDROIDAPPS.com.example.demo"]
 
     # 2. watchOS cleanly skips an iOS-only .ipa bundle without crashing
     watch_root = tmp_path / "watch_root"
@@ -1375,10 +1380,15 @@ def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
     assert "#include" not in helper_src
     for token in (
         "LSApplicationWorkspace",
+        "MCMAppContainer",
         "MCMAppBundleContainer",
         "MCMAppDataContainer",
         "container_set_code_signing_info_for_identifier",
+        "set_cs_info(bundle_id, outer_dict, NULL)",
         "_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:",
+        "applicationIsInstalled:",
+        "SBSCopyFrontmostApplicationDisplayIdentifier",
+        "/private/var/idroid/install-diag.log",
         "CLSimulationManager",
         "openApplicationWithBundleID:",
         "/private/var/idroid/home-ready",
@@ -1441,9 +1451,11 @@ def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
 def test_libsystem_tbd_exports_dyld_stub_binder_and_os_log_flushed_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 1. dyld_stub_binder MUST be exported without a leading underscore for ld64.lld lazy binding
+    # 1. dyld_stub_binder MUST be exported without a leading underscore for ld64.lld lazy binding,
+    #    and ___error MUST be exported for errno access in guest_boot_helper.c.
     assert "- dyld_stub_binder\n" in _LIBSYSTEM_TBD
     assert "- _dyld_stub_binder\n" not in _LIBSYSTEM_TBD
+    assert "- ___error\n" in _LIBSYSTEM_TBD
 
     # 2. _wait_for_panel_port and _wait_for_boot_ready include os_log tail on premature guest exit
     class _ExitedProc:
@@ -1500,7 +1512,14 @@ def test_libsystem_tbd_exports_dyld_stub_binder_and_os_log_flushed_on_failure(
         def kill(self) -> None:
             self._rc = -9
 
+    idroid_var = root_dir / "private" / "var" / "idroid"
+    idroid_var.mkdir(parents=True, exist_ok=True)
+    # Pre-seed a stale install-diag.log to ensure stage_boot_guest_plan clears it,
+    # then simulate the guest writing a fresh install-diag.log before the UI action fails.
+    (idroid_var / "install-diag.log").write_text("stale diag\n", encoding="utf-8")
+
     def failing_panel_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        (idroid_var / "install-diag.log").write_text("step2: cls_mcm=MCMAppContainer\n", encoding="utf-8")
         raise subprocess.CalledProcessError(1, cmd)
 
     monkeypatch.setattr("src.runtime_testing.subprocess.Popen", _FailActionBootProc)
@@ -1525,3 +1544,113 @@ def test_libsystem_tbd_exports_dyld_stub_binder_and_os_log_flushed_on_failure(
     log_content = os_log_file.read_text(encoding="utf-8")
     assert "boot diagnostic line A" in log_content
     assert "boot diagnostic line B" in log_content
+
+    diag_out = out_dir / "install-diag.log"
+    assert diag_out.is_file(), "install-diag.log MUST be copied in finally even on UI action failure"
+    assert "cls_mcm=MCMAppContainer" in diag_out.read_text(encoding="utf-8")
+
+
+def test_sign_staged_app_for_boot_always_resigns_frameworks_and_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_dir = tmp_path / "OpuixGallery.app"
+    fw_dir = app_dir / "Frameworks" / "OpuixGallery.framework"
+    fw_dir.mkdir(parents=True)
+    (app_dir / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.nl8526.opuix.gallery",
+                "CFBundleExecutable": "OpuixGallery",
+            }
+        )
+    )
+    (app_dir / "OpuixGallery").write_bytes(_make_macho_with_entitlements())
+    (fw_dir / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.nl8526.opuix.gallery.fw",
+                "CFBundleExecutable": "OpuixGallery",
+            }
+        )
+    )
+    (fw_dir / "OpuixGallery").write_bytes(_make_macho_with_entitlements())
+    helper_dylib = app_dir / "Frameworks" / "libhelper.dylib"
+    helper_dylib.write_bytes(_make_macho_with_entitlements())
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    fake_rcodesign = tmp_path / "bin" / "rcodesign"
+
+    def fake_run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        ent: dict[str, Any] = {}
+        if "--entitlements-xml-path" in cmd:
+            ent = plistlib.loads(Path(cmd[cmd.index("--entitlements-xml-path") + 1]).read_bytes())
+        calls.append((list(cmd), ent))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("src.runtime_testing._is_posix_host", lambda: True)
+    monkeypatch.setattr("src.runtime_testing.ensure_rcodesign", lambda wd: fake_rcodesign)
+    monkeypatch.setattr("src.runtime_testing.subprocess.run", fake_run)
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "resign_scrub.json"))
+
+    _sign_staged_app_for_boot(
+        app_dir,
+        tmp_path / "work",
+        bundle_id="com.nl8526.opuix.gallery",
+        app_groups=(),
+    )
+
+    assert len(calls) == 3
+    assert calls[0][0][-1].endswith("libhelper.dylib")
+    assert calls[0][1] == {}
+    assert calls[1][0][-1].endswith("OpuixGallery.framework")
+    assert calls[1][1] == {}
+    assert calls[2][0][-1].endswith("OpuixGallery.app")
+    assert calls[2][1] == {
+        "application-identifier": "IDROIDAPPS.com.nl8526.opuix.gallery",
+        "keychain-access-groups": ["IDROIDAPPS.com.nl8526.opuix.gallery"],
+    }
+
+
+def test_live_rcodesign_boot_resign_with_nested_framework(tmp_path: Path) -> None:
+    if not shutil.which("rcodesign"):
+        pytest.skip("rcodesign binary not installed on PATH in this environment")
+
+    from src.package_ipa import verify_macho_binary
+    from tests.test_package_ipa import _create_test_app_bundle
+
+    app_dir = _create_test_app_bundle(tmp_path / "main", signed=True)
+    fw_bundle = _create_test_app_bundle(tmp_path / "fw", signed=True)
+    fw_dir = app_dir / "Frameworks" / "NestedFw.framework"
+    fw_dir.mkdir(parents=True)
+    fw_info = plistlib.loads((fw_bundle / "Info.plist").read_bytes())
+    fw_exec_name = str(fw_info["CFBundleExecutable"])
+    (fw_dir / "Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.example.demo.nestedfw",
+                "CFBundleExecutable": "NestedFw",
+                "CFBundlePackageType": "FMWK",
+            }
+        )
+    )
+    shutil.copy2(fw_bundle / fw_exec_name, fw_dir / "NestedFw")
+
+    main_info = plistlib.loads((app_dir / "Info.plist").read_bytes())
+    main_bid = str(main_info["CFBundleIdentifier"])
+    main_exec = app_dir / str(main_info["CFBundleExecutable"])
+
+    _sign_staged_app_for_boot(
+        app_dir,
+        tmp_path / "work",
+        bundle_id=main_bid,
+        app_groups=(),
+    )
+
+    main_info_macho = verify_macho_binary(main_exec, require_code_signature=True, require_arm64=True)
+    assert main_info_macho.has_superblob
+    main_ent = extract_macho_entitlements(main_exec.read_bytes())
+    assert main_ent.get("application-identifier") == f"IDROIDAPPS.{main_bid}"
+    assert main_ent.get("keychain-access-groups") == [f"IDROIDAPPS.{main_bid}"]
+
+    fw_macho = verify_macho_binary(fw_dir / "NestedFw", require_code_signature=True, require_arm64=True)
+    assert fw_macho.has_superblob

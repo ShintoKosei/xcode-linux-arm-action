@@ -52,6 +52,7 @@ extern int mkdir(const char *path, mode_t mode);
 extern int rename(const char *oldpath, const char *newpath);
 extern int access(const char *path, int amode);
 extern int chmod(const char *path, mode_t mode);
+extern int *__error(void);
 extern char *getenv(const char *name);
 extern int strcmp(const char *a, const char *b);
 extern int strncmp(const char *a, const char *b, size_t n);
@@ -79,7 +80,9 @@ typedef void (*xpc_array_set_string_fn)(xpc_object_t, size_t, const char *);
 typedef void (*xpc_dict_set_string_fn)(xpc_object_t, const char *, const char *);
 typedef void (*xpc_dict_set_value_fn)(xpc_object_t, const char *, xpc_object_t);
 typedef void (*xpc_release_fn)(xpc_object_t);
-typedef unsigned long long (*cm_set_cs_info_fn)(void *, const char *, xpc_object_t);
+typedef id (*sbs_frontmost_fn)(void);
+typedef void (*cf_release_fn)(id);
+typedef unsigned long long (*cm_set_cs_info_fn)(const char *, xpc_object_t, xpc_object_t);
 
 struct boot_plan {
     char bundle_id[512];
@@ -97,6 +100,8 @@ static char g_part_path[1024];
 static char g_dst_app[1536];
 static char g_old_app[1600];
 static char g_app_id_val[640];
+static char g_diag_buf[1024];
+static char g_frontmost_buf[512];
 
 static void copy_str(char *dst, size_t dst_size, const char *src) {
     if (!dst || dst_size == 0) {
@@ -134,6 +139,31 @@ static void write_atomic_file(const char *target_path, const char *content) {
     fclose(fp);
     chmod(g_part_path, 0644);
     rename(g_part_path, target_path);
+}
+
+static void diag_init(void) {
+    FILE *fp = fopen("/private/var/idroid/install-diag.log", "wb");
+    if (fp) {
+        fclose(fp);
+        chmod("/private/var/idroid/install-diag.log", 0644);
+    }
+}
+
+static void diag_log(const char *msg) {
+    if (!msg) {
+        return;
+    }
+    FILE *fp = fopen("/private/var/idroid/install-diag.log", "ab");
+    if (!fp) {
+        return;
+    }
+    size_t len = strlen(msg);
+    if (len > 0) {
+        fwrite(msg, 1, len, fp);
+    }
+    fwrite("\n", 1, 1, fp);
+    fclose(fp);
+    chmod("/private/var/idroid/install-diag.log", 0644);
 }
 
 static void load_boot_plan(struct boot_plan *plan) {
@@ -290,7 +320,9 @@ static void register_app_groups(
             xpc_dict_set_str(ent_dict, "application-identifier", g_app_id_val);
             xpc_dict_set_val(ent_dict, "com.apple.security.application-groups", groups_arr);
             xpc_dict_set_val(outer_dict, "com.apple.MobileContainerManager.Entitlements", ent_dict);
-            set_cs_info(NULL, bundle_id, outer_dict);
+            unsigned long long cs_rc = set_cs_info(bundle_id, outer_dict, NULL);
+            snprintf(g_diag_buf, sizeof(g_diag_buf), "step3_app_groups: count=%d cs_rc=%llu", group_count, cs_rc);
+            diag_log(g_diag_buf);
         }
         if (outer_dict) {
             xpc_rel(outer_dict);
@@ -348,8 +380,19 @@ static void start_gps_simulation(const char *lat_str, const char *lon_str) {
 
 int main(void) {
     mkdir("/private/var/idroid", 0755);
+    diag_init();
 
     load_boot_plan(&g_plan);
+    snprintf(
+        g_diag_buf,
+        sizeof(g_diag_buf),
+        "plan: bundle_id=%s staged_app=%s app_name=%s app_groups=%s",
+        g_plan.bundle_id[0] ? g_plan.bundle_id : "(empty)",
+        g_plan.staged_app[0] ? g_plan.staged_app : "(empty)",
+        g_plan.app_name[0] ? g_plan.app_name : "(empty)",
+        g_plan.app_groups[0] ? g_plan.app_groups : "(empty)"
+    );
+    diag_log(g_diag_buf);
 
     if (g_plan.clipboard_text[0] != '\0') {
         mkdir("/private/var/mobile", 0755);
@@ -377,14 +420,27 @@ int main(void) {
     SEL sel_utf8 = sel_registerName("UTF8String");
     SEL sel_responds = sel_registerName("respondsToSelector:");
     SEL sel_rebuild = sel_registerName("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:");
+    SEL sel_app_installed = sel_registerName("applicationIsInstalled:");
     SEL sel_open_bid = sel_registerName("openApplicationWithBundleID:");
+    SEL sel_loc_desc = sel_registerName("localizedDescription");
 
     id ws = NULL;
     Class cls_mcm_bundle = NULL;
+    const char *cls_mcm_name = "none";
+    int step2_attempts = 0;
     for (int attempt = 0; attempt < 180; attempt++) {
+        step2_attempts = attempt + 1;
         void *pool = objc_autoreleasePoolPush();
         Class cls_ws = objc_getClass("LSApplicationWorkspace");
-        cls_mcm_bundle = objc_getClass("MCMAppBundleContainer");
+        cls_mcm_bundle = objc_getClass("MCMAppContainer");
+        if (cls_mcm_bundle) {
+            cls_mcm_name = "MCMAppContainer";
+        } else {
+            cls_mcm_bundle = objc_getClass("MCMAppBundleContainer");
+            if (cls_mcm_bundle) {
+                cls_mcm_name = "MCMAppBundleContainer";
+            }
+        }
         if (cls_ws) {
             ws = ((msg_id_fn)objc_msgSend)((id)cls_ws, sel_default_ws);
         }
@@ -394,6 +450,18 @@ int main(void) {
         }
         usleep(500000);
     }
+
+    snprintf(
+        g_diag_buf,
+        sizeof(g_diag_buf),
+        "step2: attempts=%d ws=%d cls_mcm=%s mcm_handle=%d cm_handle=%d",
+        step2_attempts,
+        ws ? 1 : 0,
+        cls_mcm_name,
+        mcm_handle ? 1 : 0,
+        cm_handle ? 1 : 0
+    );
+    diag_log(g_diag_buf);
 
     write_atomic_file("/private/var/idroid/home-ready", "ok\n");
 
@@ -411,33 +479,110 @@ int main(void) {
                 id url_obj = ((msg_id_fn)objc_msgSend)(bundle_container, sel_url);
                 id path_obj = url_obj ? ((msg_id_fn)objc_msgSend)(url_obj, sel_path) : NULL;
                 const char *container_path = path_obj ? ((msg_cstr_fn)objc_msgSend)(path_obj, sel_utf8) : NULL;
+                snprintf(
+                    g_diag_buf,
+                    sizeof(g_diag_buf),
+                    "step3: container_path=%s existed=%d",
+                    container_path ? container_path : "(null)",
+                    existed ? 1 : 0
+                );
+                diag_log(g_diag_buf);
                 if (container_path && container_path[0] != '\0') {
                     const char *app_name = g_plan.app_name[0] != '\0' ? g_plan.app_name : "App.app";
                     snprintf(g_dst_app, sizeof(g_dst_app), "%s/%s", container_path, app_name);
-                    if (access(g_plan.staged_app, F_OK) == 0) {
+                    int staged_ok = (access(g_plan.staged_app, F_OK) == 0) ? 1 : 0;
+                    int rename_rc = -1;
+                    int rename_err = 0;
+                    if (staged_ok) {
                         if (access(g_dst_app, F_OK) == 0) {
                             snprintf(g_old_app, sizeof(g_old_app), "%s.prev", g_dst_app);
+                            for (int bi = 1; bi < 64 && access(g_old_app, F_OK) == 0; bi++) {
+                                snprintf(g_old_app, sizeof(g_old_app), "%s.prev%d", g_dst_app, bi);
+                            }
                             rename(g_dst_app, g_old_app);
                         }
-                        rename(g_plan.staged_app, g_dst_app);
+                        rename_rc = rename(g_plan.staged_app, g_dst_app);
+                        rename_err = (rename_rc == 0) ? 0 : (*__error());
+                    }
+                    snprintf(
+                        g_diag_buf,
+                        sizeof(g_diag_buf),
+                        "step3_rename: staged_ok=%d dst=%s rc=%d errno=%d",
+                        staged_ok,
+                        g_dst_app,
+                        rename_rc,
+                        rename_err
+                    );
+                    diag_log(g_diag_buf);
+                }
+            } else {
+                const char *err_desc = "(null)";
+                if (err) {
+                    id desc_obj = ((msg_id_fn)objc_msgSend)(err, sel_loc_desc);
+                    const char *tmp = desc_obj ? ((msg_cstr_fn)objc_msgSend)(desc_obj, sel_utf8) : NULL;
+                    if (tmp) {
+                        err_desc = tmp;
                     }
                 }
+                snprintf(
+                    g_diag_buf,
+                    sizeof(g_diag_buf),
+                    "step3: container_path=(null) err=%s",
+                    err_desc
+                );
+                diag_log(g_diag_buf);
             }
 
             Class cls_mcm_data = objc_getClass("MCMAppDataContainer");
+            id data_container = NULL;
+            BOOL data_ex = NO;
             if (cls_mcm_data) {
-                BOOL data_ex = NO;
                 id data_err = NULL;
-                ((msg_id_id_bool_ptr_ptr_fn)objc_msgSend)(
+                data_container = ((msg_id_id_bool_ptr_ptr_fn)objc_msgSend)(
                     (id)cls_mcm_data, sel_container, ns_bid, YES, &data_ex, &data_err
                 );
             }
+            snprintf(
+                g_diag_buf,
+                sizeof(g_diag_buf),
+                "step3_data: cls=%d created=%d existed=%d",
+                cls_mcm_data ? 1 : 0,
+                data_container ? 1 : 0,
+                data_ex ? 1 : 0
+            );
+            diag_log(g_diag_buf);
 
             register_app_groups(mcm_handle, cm_handle, g_plan.bundle_id, g_plan.app_groups);
 
-            if (((msg_bool_sel_fn)objc_msgSend)(ws, sel_responds, sel_rebuild)) {
-                ((msg_bool_3bool_fn)objc_msgSend)(ws, sel_rebuild, YES, NO, NO);
+            BOOL rebuilt_sys = NO;
+            BOOL installed_sys = NO;
+            BOOL rebuilt_user = NO;
+            BOOL installed_user = NO;
+            BOOL can_rebuild = ((msg_bool_sel_fn)objc_msgSend)(ws, sel_responds, sel_rebuild);
+            BOOL can_check_installed = ((msg_bool_sel_fn)objc_msgSend)(ws, sel_responds, sel_app_installed);
+            if (can_rebuild) {
+                rebuilt_sys = ((msg_bool_3bool_fn)objc_msgSend)(ws, sel_rebuild, YES, NO, NO);
             }
+            if (can_check_installed) {
+                installed_sys = ((msg_bool_id_fn)objc_msgSend)(ws, sel_app_installed, ns_bid);
+            }
+            if (!installed_sys && can_rebuild) {
+                rebuilt_user = ((msg_bool_3bool_fn)objc_msgSend)(ws, sel_rebuild, YES, NO, YES);
+                if (can_check_installed) {
+                    installed_user = ((msg_bool_id_fn)objc_msgSend)(ws, sel_app_installed, ns_bid);
+                }
+            }
+            snprintf(
+                g_diag_buf,
+                sizeof(g_diag_buf),
+                "step3_ls: can_rebuild=%d rebuilt_sys=%d installed_sys=%d rebuilt_user=%d installed_user=%d",
+                can_rebuild ? 1 : 0,
+                rebuilt_sys ? 1 : 0,
+                installed_sys ? 1 : 0,
+                rebuilt_user ? 1 : 0,
+                installed_user ? 1 : 0
+            );
+            diag_log(g_diag_buf);
         }
         objc_autoreleasePoolPop(pool);
     }
@@ -449,24 +594,86 @@ int main(void) {
         objc_autoreleasePoolPop(pool);
     }
 
-    /* Step 5: Launch target app in foreground (retry every 0.5s up to 20s). */
+    /* Step 5: Launch target app in foreground and verify via SpringBoardServices (up to 30s). */
+    void *sbs_handle = dlopen(
+        "/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",
+        RTLD_NOW | RTLD_GLOBAL
+    );
+    sbs_frontmost_fn sbs_frontmost = NULL;
+    if (sbs_handle) {
+        sbs_frontmost = (sbs_frontmost_fn)dlsym(sbs_handle, "SBSCopyFrontmostApplicationDisplayIdentifier");
+    }
+    if (!sbs_frontmost) {
+        sbs_frontmost = (sbs_frontmost_fn)dlsym(RTLD_DEFAULT, "SBSCopyFrontmostApplicationDisplayIdentifier");
+    }
+    cf_release_fn cf_release = (cf_release_fn)dlsym(RTLD_DEFAULT, "CFRelease");
+    snprintf(
+        g_diag_buf,
+        sizeof(g_diag_buf),
+        "step5_init: sbs_handle=%d sbs_frontmost=%d cf_release=%d",
+        sbs_handle ? 1 : 0,
+        sbs_frontmost ? 1 : 0,
+        cf_release ? 1 : 0
+    );
+    diag_log(g_diag_buf);
+
+    g_frontmost_buf[0] = '\0';
+    BOOL launched = NO;
+    BOOL foreground_verified = NO;
+    int step5_attempts = 0;
     if (g_plan.bundle_id[0] != '\0' && ws) {
-        for (int attempt = 0; attempt < 40; attempt++) {
+        for (int attempt = 0; attempt < 60; attempt++) {
+            step5_attempts = attempt + 1;
             void *pool = objc_autoreleasePoolPush();
-            id ns_bid = make_nsstring(g_plan.bundle_id);
-            BOOL launched = NO;
-            if (ns_bid) {
-                launched = ((msg_bool_id_fn)objc_msgSend)(ws, sel_open_bid, ns_bid);
+            if (attempt == 0 || !launched || (attempt % 4) == 0) {
+                id ns_bid = make_nsstring(g_plan.bundle_id);
+                if (ns_bid) {
+                    launched = ((msg_bool_id_fn)objc_msgSend)(ws, sel_open_bid, ns_bid);
+                }
+            }
+            if (sbs_frontmost) {
+                id front_obj = sbs_frontmost();
+                if (front_obj) {
+                    const char *front_cstr = ((msg_cstr_fn)objc_msgSend)(front_obj, sel_utf8);
+                    copy_str(g_frontmost_buf, sizeof(g_frontmost_buf), front_cstr);
+                    if (cf_release) {
+                        cf_release(front_obj);
+                    }
+                } else {
+                    g_frontmost_buf[0] = '\0';
+                }
             }
             objc_autoreleasePoolPop(pool);
-            if (launched) {
+
+            if (sbs_frontmost && launched && strcmp(g_frontmost_buf, g_plan.bundle_id) == 0) {
+                foreground_verified = YES;
+                break;
+            }
+            if (!sbs_frontmost && launched) {
+                foreground_verified = YES;
                 break;
             }
             usleep(500000);
         }
     }
 
+    snprintf(
+        g_diag_buf,
+        sizeof(g_diag_buf),
+        "step5_done: attempts=%d launched=%d foreground_verified=%d frontmost=%s",
+        step5_attempts,
+        launched ? 1 : 0,
+        foreground_verified ? 1 : 0,
+        g_frontmost_buf[0] ? g_frontmost_buf : "(none)"
+    );
+    diag_log(g_diag_buf);
+
+    if (foreground_verified) {
+        usleep(1500000);
+    }
+
     /* Step 6: Signal readiness atomically and keep daemon resident. */
+    diag_log("step6: writing boot-ready");
     write_atomic_file("/private/var/idroid/boot-ready", "ok\n");
     for (;;) {
         sleep(3600);
