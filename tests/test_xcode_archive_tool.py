@@ -156,6 +156,8 @@ def _write_fake_tools(bin_dir: Path) -> None:
         encoding="utf-8",
         newline="\n",
     )
+    lipo.chmod(0o755)
+    zstd.chmod(0o755)
 
 
 def _run_pack(tmp_path: Path, xcode: Path, *extra: str) -> subprocess.CompletedProcess[str]:
