@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Windows on ARM (Snapdragon X Elite ARM64 WSL2) launcher for xcode-linux-arm-action.
-# On x86_64 Windows hosts, prints Companion Signposting pointing to ShintoKosei/macos-cross-action.
+# On x86_64 Windows hosts, prints Companion Signposting pointing to ShintoKosei/apple-cross-action.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -31,8 +31,8 @@ function Show-CompanionSignposting {
     Write-Host ""
     Write-Host "Companion Ecosystem Signposting (Recommended on x86_64 Windows):" -ForegroundColor Cyan
     Write-Host "  1. Fast native x86_64 cross-compilation for macOS (.app/.dmg/.pkg/.xcframework/KMP/Rust/Go/C++/Meson):"
-    Write-Host "     -> ShintoKosei/macos-cross-action (macos-cross / bin/macos-cross.ps1)"
-    Write-Host "        https://github.com/ShintoKosei/macos-cross-action"
+    Write-Host "     -> ShintoKosei/apple-cross-action (apple-cross / bin/apple-cross.ps1)"
+    Write-Host "        https://github.com/ShintoKosei/apple-cross-action"
     Write-Host "  2. Run real Apple OS runtime tests, screenshots, and .wav audio E2E from x86_64 Windows:"
     Write-Host "     -> Use 'macos-cross remote-test' to dispatch onto free GitHub Actions 'ubuntu-24.04-arm'"
     Write-Host "        runners powered by ShintoKosei/xcode-linux-arm-action and download artifacts locally!"
@@ -110,7 +110,7 @@ $IsArm64 = ($HostArch -eq "arm64" -or $HostArch -eq "aarch64")
 
 if (-not $IsArm64) {
     # Allow pure-Python local audit/upload commands via host Python if invoked directly;
-    # otherwise print Companion Signposting pointing to macos-cross-action + remote-test.
+    # otherwise print Companion Signposting pointing to apple-cross-action + remote-test.
     if ($Subcommand -eq "audit-ipa" -or $Subcommand -eq "upload-testflight") {
         $py = Get-Command python -ErrorAction SilentlyContinue
         if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }

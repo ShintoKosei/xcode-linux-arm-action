@@ -2,7 +2,7 @@
 #
 # Job 1 (ubuntu-24.04):
 #   Builds the Native Shell (`nsh.dev` TSX + optional Rust `edition = "2024"` `nshm` modules)
-#   iOS payload natively on Linux using `ShintoKosei/macos-cross-action/actions/setup@v1`
+#   iOS payload natively on Linux using `ShintoKosei/apple-cross-action/actions/setup@v1`
 #   (`install-nsh: "true"`).
 #
 # Job 2 (ubuntu-24.04-arm):
@@ -53,7 +53,7 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Setup Apple SDKs and Native Shell CLI
-        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
           sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}

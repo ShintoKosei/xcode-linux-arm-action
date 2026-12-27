@@ -1,18 +1,39 @@
 # xcode-linux-arm-action
 
-[![CI](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml/badge.svg)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?include_prereleases&sort=semver)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases) [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE) [![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux%20%2F%20WSL2-purple.svg)](#quickstart)
+**Headless Xcode, Real 5-OS Apple Runtime Testing & IPA Signing on Free ARM64 Linux Runners**
 
-**English** | [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md)
 
-Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across **iOS, iPadOS, watchOS, tvOS, and macOS**), audit &amp; symbolicate builds, and sign/package/upload `.ipa` / `.tipa` / Rootless `.deb` bundles to TestFlight directly on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners via [`tiann/iDroid`](https://github.com/tiann/iDroid) and [`rcodesign`](https://github.com/indygreg/apple-platform-rs) — with **zero macOS runners**, **zero redistributed Apple binaries**, and guaranteed `dist/post.mjs` cleanup. For fast macOS cross-compilation and KMP `iosArm64` `.framework` pre-linking on `ubuntu-24.04` (`x86_64`), pair with [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) (production-proven by [`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix), shrinking its signed macOS `.dmg` from **`67.41 MiB`** to **`10.89 MiB`** at zero macOS CI cost).
+Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across **iOS, iPadOS, watchOS, tvOS, and macOS**), audit &amp; symbolicate builds, and sign/package/upload `.ipa` / `.tipa` / Rootless `.deb` bundles to TestFlight directly on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners via [`tiann/iDroid`](https://github.com/tiann/iDroid) and [`rcodesign`](https://github.com/indygreg/apple-platform-rs) — with **zero macOS runners**, **zero redistributed Apple binaries**, and guaranteed `dist/post.mjs` cleanup. For fast zero-Xcode macOS `.dmg`/`.pkg` and iOS `.ipa`/`.tipa` cross-compilation on `ubuntu-24.04` (`x86_64`), pair with [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (production-proven by [`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix), shrinking its signed macOS `.dmg` from **`67.41 MiB`** to **`10.89 MiB`** at zero macOS CI cost).
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ShintoKosei/xcode-linux-arm-action/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?display_name=tag&include_prereleases&sort=semver&logo=github&logoColor=white&label=Release)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?logo=gnu&logoColor=white)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux-E95420?logo=ubuntu&logoColor=white)](#quickstart)
+[![Targets](https://img.shields.io/badge/Targets-iOS%20%7C%20iPadOS%20%7C%20watchOS%20%7C%20tvOS%20%7C%20macOS-111827?logo=apple&logoColor=white)](#supported-targets)
+
+---
+
+## Supported Targets
+
+![iOS](https://img.shields.io/badge/iOS-Runtime%20%26%20xcodebuild-111827?logo=apple&logoColor=white)
+![iPadOS](https://img.shields.io/badge/iPadOS-Boot%20%26%20Screenshot%20E2E-111827?logo=apple&logoColor=white)
+![watchOS](https://img.shields.io/badge/watchOS-Runtime%20E2E-111827?logo=apple&logoColor=white)
+![tvOS](https://img.shields.io/badge/tvOS-Runtime%20E2E-111827?logo=apple&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-Native%20Tests-111827?logo=apple&logoColor=white)
+![ARM64 Linux](https://img.shields.io/badge/ARM64%20Linux-ubuntu--24.04--arm%20%2F%20WSL2-E95420?logo=ubuntu&logoColor=white)
+
+### Companion Repository Split
 
 | Workload | Recommended Repository | Runner / Host | License | Xcode Secret? |
 | --- | --- | --- | --- | --- |
-| Native macOS apps (`.app`/`.dmg`/`.pkg`/`.xcframework`), KMP `iosArm64` `.framework`, Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/macos-cross-action`**](https://github.com/ShintoKosei/macos-cross-action) | `ubuntu-24.04` (`x86_64`) &amp; Windows WSL2 | `Apache-2.0` | **No** |
+| Native macOS apps (`.app`/`.dmg`/`.pkg`/`.xcframework`), zero-Xcode iOS `.ipa`/`.tipa`, KMP `iosArm64`, Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | `ubuntu-24.04` (`x86_64`) &amp; Windows WSL2 | `Apache-2.0` | **No** |
 | Headless `xcodebuild` (SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH) -> `.ipa` &amp; TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (root `@v1`) | `ubuntu-24.04-arm` (`aarch64`) &amp; ARM64 Linux/WSL2 | `GPL-3.0-only` | **Yes** (`url` recommended, `xcfetch`, or fallback `cache`) |
 | Real Apple OS unit tests &amp; 5-OS visual/audio/`os_log` E2E (`actions/test-binary` &amp; `actions/boot-and-test`) | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (sub-actions `@v1`) | `ubuntu-24.04-arm` (`aarch64`) | `GPL-3.0-only` | **No** (Apple CDN IPSW) |
 
-### Quickstart
+---
+
+## Quickstart
 
 ```yaml
 jobs:
@@ -39,9 +60,11 @@ jobs:
 
 ---
 
+## Architecture, Templates & Reference
+
 <details><summary><b>Architecture, ubuntu-24.04-arm Requirement, Caching &amp; MAP_JIT Mitigation</b></summary>
 
-`ikernel` executes ARM64 Darwin Mach-O binaries natively on Linux ARM64 without QEMU (`ubuntu-24.04` `x86_64` fails closed during preflight and signposts to `ShintoKosei/macos-cross-action`).
+`ikernel` executes ARM64 Darwin Mach-O binaries natively on Linux ARM64 without QEMU (`ubuntu-24.04` `x86_64` fails closed during preflight and signposts to `ShintoKosei/apple-cross-action`).
 
 | Stage | Behavior |
 | --- | --- |
@@ -61,9 +84,9 @@ All templates use Node 24 Actions (`@v6`/`@v7`/`@v8`), **Gradle `9.9.4`**, **Kot
 | Framework | Full Example Workflow | Strategy |
 | --- | --- | --- |
 | **SwiftUI / Native iOS** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | Single-job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
-| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04` (`stage-ios-sdk@v1` + `macos-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`) -> Job 2 `iDroid` `.ipa` |
+| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04` (`stage-ios-sdk@v1` + `apple-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`) -> Job 2 `iDroid` `.ipa` |
 | **Flutter iOS** | [`examples/flutter-ios-relay.yml`](examples/flutter-ios-relay.yml) | Job 1 Linux `flutter build bundle` -> Job 2 `iDroid` `Runner.app` -> `rcodesign` `.ipa` |
-| **Flutter macOS Desktop** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `macos-cross-action/actions/package@v1` `.dmg` |
+| **Flutter macOS Desktop** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/package@v1` `.dmg` |
 | **Unity iOS** | [`examples/unity-ios-relay.yml`](examples/unity-ios-relay.yml) | Job 1 Linux `game-ci/unity-builder@v4` -> Job 2 `iDroid` `Unity-iPhone` -> `.ipa` |
 | **React Native iOS** | [`examples/react-native-ios-relay.yml`](examples/react-native-ios-relay.yml) | Job 1 Linux Node 24 Metro bundle -> Job 2 `prepare-cocoapods: "true"` + `iDroid` -> `.ipa` |
 | **Tauri v2 iOS** | [`examples/tauri-v2-ios-relay.yml`](examples/tauri-v2-ios-relay.yml) | Job 1 Linux Rust `edition = "2024"` `aarch64-apple-ios` -> Job 2 `prepare-xcodegen: "true"` (`2.49.1`) -> `.ipa` |
@@ -227,7 +250,7 @@ build:
 
 <details><summary><b>Local Execution on Windows (WSL2) &amp; Linux (ARM64 vs x86_64)</b></summary>
 
-- **Standard `x86_64` Windows / Linux**: `ikernel` requires `aarch64`. Use [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action) (`macos-cross` / `macos-cross.ps1`) locally and dispatch real Apple OS runs to free GitHub `ubuntu-24.04-arm` runners via `macos-cross remote-test`.
+- **Standard `x86_64` Windows / Linux**: `ikernel` requires `aarch64`. Use [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (`apple-cross` / `apple-cross.ps1`, with `macos-cross` alias preserved) locally and dispatch real Apple OS runs to free GitHub `ubuntu-24.04-arm` runners via `apple-cross remote-test`.
 - **Windows on ARM (ARM64 WSL2 with `CONFIG_SECCOMP_FILTER`) &amp; ARM64 Linux**: Keep `work-dir` / rootfs on native Linux **`ext4`** (never `/mnt/*` DrvFS; input repos and output `.ipa`/PNG/`.wav` may reside on `/mnt/*`):
 
 ```bash
@@ -259,4 +282,6 @@ wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR=
 
 ---
 
-**License &amp; Compliance**: Licensed under [`GPL-3.0-only`](LICENSE) (upstream [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later`, signing via [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`). Zero Apple binaries are hosted or redistributed (Releases always ship `assets: []`); setting `accept-apple-license: "true"` confirms compliance with Apple's macOS/iOS/Xcode SLAs, and `dist/post.mjs` unconditionally wipes staged rootfs, Xcode, restored cache archives, extracted SDKs, and signing secrets at job teardown.
+## License & Compliance
+
+Licensed under [`GPL-3.0-only`](LICENSE) (upstream [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later`, signing via [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`). Zero Apple binaries are hosted or redistributed (Releases always ship `assets: []`); setting `accept-apple-license: "true"` confirms compliance with Apple's macOS/iOS/Xcode SLAs, and `dist/post.mjs` unconditionally wipes staged rootfs, Xcode, restored cache archives, extracted SDKs, and signing secrets at job teardown.

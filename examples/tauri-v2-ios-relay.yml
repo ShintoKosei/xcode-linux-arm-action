@@ -3,7 +3,7 @@
 # Job 1 (ubuntu-24.04):
 #   Builds the web frontend (Node 24) and cross-compiles the Rust (`edition = "2024"`)
 #   static library for `aarch64-apple-ios` natively on Linux using `dtolnay/rust-toolchain@stable`
-#   and `ShintoKosei/macos-cross-action/actions/setup@v1` (with `iPhoneOS.sdk`).
+#   and `ShintoKosei/apple-cross-action/actions/setup@v1` (with `iPhoneOS.sdk`).
 #
 # Job 2 (ubuntu-24.04-arm):
 #   Downloads the compiled `aarch64-apple-ios` static library + frontend dist, generates
@@ -57,7 +57,7 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Setup Apple SDKs and LLVM cross-compiler
-        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
           sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}

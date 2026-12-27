@@ -1,18 +1,39 @@
 # xcode-linux-arm-action
 
-[![CI](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml/badge.svg)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?include_prereleases&sort=semver)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases) [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE) [![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux%20%2F%20WSL2-purple.svg)](#最小快速上手)
+**在免费 ARM64 Linux Runner 上，零 macOS 硬件运行无头 Xcode、五大苹果真系统 E2E 测试与 `.ipa` 签名上架**
 
-[English](README.md) | **简体中文**
+[English](README.md) · **简体中文**
 
-在 GitHub 托管的免费 **`ubuntu-24.04-arm` (`aarch64`)** Runner 上，基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) 与 [`rcodesign`](https://github.com/indygreg/apple-platform-rs) 直接无头运行 `xcodebuild`、在真实五大 Apple 系统（**iOS、iPadOS、watchOS、tvOS、macOS**）执行单测与截屏/音频 E2E、自动完成上架前 `.ipa` 预检与崩溃符号化，并在 Linux 原生签名打包 `.ipa` / `.tipa` / Rootless `.deb` 与直传 TestFlight——**零 macOS 硬件**、**零苹果文件再分发**、`dist/post.mjs` 强制擦除所有临时文件与密钥。若需在 `ubuntu-24.04` (`x86_64`) 上极速交叉编译 macOS 应用或预链接 KMP `iosArm64` `.framework`，请配合姊妹仓 [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action)（生产实证：[`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix) 迁移至 `ubuntu-24.04` 构建后，签名 macOS `.dmg` 从 **`67.41 MiB`** 降至 **`10.89 MiB`** 且 macOS Runner 消耗归零）。
+在 GitHub 托管的免费 **`ubuntu-24.04-arm` (`aarch64`)** Runner 上，基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) 与 [`rcodesign`](https://github.com/indygreg/apple-platform-rs) 直接无头运行 `xcodebuild`、在真实五大 Apple 系统（**iOS、iPadOS、watchOS、tvOS、macOS**）执行单测与截屏/音频 E2E、自动完成上架前 `.ipa` 预检与崩溃符号化，并在 Linux 原生签名打包 `.ipa` / `.tipa` / Rootless `.deb` 与直传 TestFlight——**零 macOS 硬件**、**零苹果文件再分发**、`dist/post.mjs` 强制擦除所有临时文件与密钥。若需在 `ubuntu-24.04` (`x86_64`) 上零 Xcode 极速交叉编译 macOS `.dmg`/`.pkg` 与 iOS `.ipa`/`.tipa`，请配合姊妹仓 [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action)（生产实证：[`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix) 迁移至 `ubuntu-24.04` 构建后，签名 macOS `.dmg` 从 **`67.41 MiB`** 降至 **`10.89 MiB`** 且 macOS Runner 消耗归零）。
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ShintoKosei/xcode-linux-arm-action/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?display_name=tag&include_prereleases&sort=semver&logo=github&logoColor=white&label=Release)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?logo=gnu&logoColor=white)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux-E95420?logo=ubuntu&logoColor=white)](#快速上手)
+[![Targets](https://img.shields.io/badge/Targets-iOS%20%7C%20iPadOS%20%7C%20watchOS%20%7C%20tvOS%20%7C%20macOS-111827?logo=apple&logoColor=white)](#支持目标与系统)
+
+---
+
+## 支持目标与系统
+
+![iOS](https://img.shields.io/badge/iOS-真系统%20%26%20xcodebuild-111827?logo=apple&logoColor=white)
+![iPadOS](https://img.shields.io/badge/iPadOS-启动截屏%20E2E-111827?logo=apple&logoColor=white)
+![watchOS](https://img.shields.io/badge/watchOS-真系统%20E2E-111827?logo=apple&logoColor=white)
+![tvOS](https://img.shields.io/badge/tvOS-真系统%20E2E-111827?logo=apple&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-原生单测-111827?logo=apple&logoColor=white)
+![ARM64 Linux](https://img.shields.io/badge/ARM64%20Linux-ubuntu--24.04--arm%20%2F%20WSL2-E95420?logo=ubuntu&logoColor=white)
+
+### 姊妹仓分工
 
 | 场景需求 | 推荐仓库 | Runner / 宿主机 | 许可证 | 是否需要 Xcode 密钥？ |
 | --- | --- | --- | --- | --- |
-| 原生 macOS 应用（`.app`/`.dmg`/`.pkg`/`.xcframework`）、KMP `iosArm64` `.framework`、Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/macos-cross-action`**](https://github.com/ShintoKosei/macos-cross-action) | `ubuntu-24.04` (`x86_64`) 与 Windows WSL2 | `Apache-2.0` | **不需要** |
+| 原生 macOS 应用（`.app`/`.dmg`/`.pkg`/`.xcframework`）、零 Xcode iOS `.ipa`/`.tipa`、KMP `iosArm64`、Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | `ubuntu-24.04` (`x86_64`) 与 Windows WSL2 | `Apache-2.0` | **不需要** |
 | 无头 `xcodebuild`（SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH）-> `.ipa` 与直传 TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（主 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) 与 ARM64 Linux/WSL2 | `GPL-3.0-only` | **需要**（推荐 `url`，亦支持 `xcfetch` 或兜底 `cache`） |
 | 真实 Apple 系统单测 &amp; 五端截屏/音频/`os_log` E2E（`actions/test-binary` 与 `actions/boot-and-test`） | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（子 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) | `GPL-3.0-only` | **不需要**（Apple CDN IPSW） |
 
-### 最小快速上手
+---
+
+## 快速上手
 
 ```yaml
 jobs:
@@ -39,9 +60,11 @@ jobs:
 
 ---
 
+## 架构、框架接力模板与参数速查
+
 <details><summary><b>架构概览、ubuntu-24.04-arm 硬件要求、冷启动缓存与 MAP_JIT 规避</b></summary>
 
-`ikernel` 直接在 Linux ARM64 硬件上原生执行 ARM64 Darwin Mach-O 二进制（无需 QEMU；在 `ubuntu-24.04` `x86_64` 上运行会立即失败并引导至 `ShintoKosei/macos-cross-action`）。
+`ikernel` 直接在 Linux ARM64 硬件上原生执行 ARM64 Darwin Mach-O 二进制（无需 QEMU；在 `ubuntu-24.04` `x86_64` 上运行会立即失败并引导至 `ShintoKosei/apple-cross-action`）。
 
 | 阶段 | 核心机制 |
 | --- | --- |
@@ -61,9 +84,9 @@ jobs:
 | 框架生态 | 完整工作流模板 | 宿主机预准备 / 双 Job 接力方案 |
 | --- | --- | --- |
 | **SwiftUI / 原生 iOS** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | 单 Job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
-| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04`（`stage-ios-sdk@v1` + `macos-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`）-> Job 2 `iDroid` `.ipa` |
+| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04`（`stage-ios-sdk@v1` + `apple-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`）-> Job 2 `iDroid` `.ipa` |
 | **Flutter iOS** | [`examples/flutter-ios-relay.yml`](examples/flutter-ios-relay.yml) | Job 1 Linux `flutter build bundle` -> Job 2 `iDroid` `Runner.app` -> `rcodesign` `.ipa` |
-| **Flutter macOS 桌面端** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `macos-cross-action/actions/package@v1` `.dmg` |
+| **Flutter macOS 桌面端** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/package@v1` `.dmg` |
 | **Unity iOS** | [`examples/unity-ios-relay.yml`](examples/unity-ios-relay.yml) | Job 1 Linux `game-ci/unity-builder@v4` -> Job 2 `iDroid` `Unity-iPhone` -> `.ipa` |
 | **React Native iOS** | [`examples/react-native-ios-relay.yml`](examples/react-native-ios-relay.yml) | Job 1 Linux Node 24 Metro bundle -> Job 2 `prepare-cocoapods: "true"` + `iDroid` -> `.ipa` |
 | **Tauri v2 iOS** | [`examples/tauri-v2-ios-relay.yml`](examples/tauri-v2-ios-relay.yml) | Job 1 Linux Rust `edition = "2024"` `aarch64-apple-ios` -> Job 2 `prepare-xcodegen: "true"`（`2.49.1`）-> `.ipa` |
@@ -227,7 +250,7 @@ build:
 
 <details><summary><b>Windows（WSL2）与本地 Linux 运行指南（ARM64 与 x86_64）</b></summary>
 
-- **普通 `x86_64` Windows / Linux**：`ikernel` 需要 `aarch64` 硬件。请在本地使用 [`ShintoKosei/macos-cross-action`](https://github.com/ShintoKosei/macos-cross-action)（`macos-cross` / `macos-cross.ps1`）交叉编译，并通过 `macos-cross remote-test` 将构建产物发往免费云端 `ubuntu-24.04-arm` Runner 跑真实 Apple 系统测试并拉回截屏与音频。
+- **普通 `x86_64` Windows / Linux**：`ikernel` 需要 `aarch64` 硬件。请在本地使用 [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action)（`apple-cross` / `apple-cross.ps1`，保留 `macos-cross` 兼容别名）交叉编译，并通过 `apple-cross remote-test` 将构建产物发往免费云端 `ubuntu-24.04-arm` Runner 跑真实 Apple 系统测试并拉回截屏与音频。
 - **Windows on ARM（启用 `CONFIG_SECCOMP_FILTER` 的 ARM64 WSL2）与本地 ARM64 Linux**：`work-dir` 与 rootfs 必须固定在原生 Linux **`ext4`** 分区（严禁使用 `/mnt/*` DrvFS；输入工程与输出 `.ipa`/PNG/`.wav` 允许位于 `/mnt/*`）：
 
 ```bash
@@ -259,4 +282,6 @@ wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR=
 
 ---
 
-**许可与合规**：本仓库采用 [`GPL-3.0-only`](LICENSE) 开源许可（基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later` 与 [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`）。不托管、不分发任何 Apple 二进制文件（Release 始终为 `assets: []`）；设置 `accept-apple-license: "true"` 即表示你已知悉并自行承担 Apple macOS/iOS/Xcode 许可协议合规责任，作业结束时 `dist/post.mjs` 会无条件彻底清除 rootfs、Xcode、恢复的缓存归档、解压出的 SDK 与全部签名密钥。
+## 许可与合规
+
+本仓库采用 [`GPL-3.0-only`](LICENSE) 开源许可（基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later` 与 [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`）。不托管、不分发任何 Apple 二进制文件（Release 始终为 `assets: []`）；设置 `accept-apple-license: "true"` 即表示你已知悉并自行承担 Apple macOS/iOS/Xcode 许可协议合规责任，作业结束时 `dist/post.mjs` 会无条件彻底清除 rootfs、Xcode、恢复的缓存归档、解压出的 SDK 与全部签名密钥。

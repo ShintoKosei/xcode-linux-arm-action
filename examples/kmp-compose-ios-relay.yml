@@ -9,7 +9,7 @@
 #   Streams `iPhoneOS.sdk` + `libclang_rt.ios.a` directly on Linux via `actions/stage-ios-sdk@v1`
 #   (from `IOS_SDK_ARCHIVE_URL` ~75-90 MB, or streaming selectively from `XCODE_ARCHIVE_URL`), then
 #   compiles and links the KMP / Compose Multiplatform `iosArm64` `.framework` natively on Linux
-#   x86_64 using `ShintoKosei/macos-cross-action` + LLVM `ld64.lld` at full JVM speed. Running
+#   x86_64 using `ShintoKosei/apple-cross-action` + LLVM `ld64.lld` at full JVM speed. Running
 #   Gradle/JVM on Linux avoids Apple Silicon MAP_JIT APRR traps (`SIGILL`) inside Neoverse-N2 `ikernel`.
 #
 # Job 2 (ubuntu-24.04-arm aarch64):
@@ -55,10 +55,10 @@ jobs:
         with:
           gradle-version: "9.9.4"
 
-      # Public Apple CLT components (MacOSX.sdk + libclang_rt.osx.a) are fetched by macos-cross-action;
+      # Public Apple CLT components (MacOSX.sdk + libclang_rt.osx.a) are fetched by apple-cross-action;
       # iPhoneOS.sdk + libclang_rt.ios.a are streamed directly from your private S3/R2 URL below (0 macOS runners).
       - name: Setup Apple SDKs and LLVM cross-linker
-        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
 
@@ -74,7 +74,7 @@ jobs:
 
       - name: Unlock Kotlin/Native Linux ios_arm64 target (Kotlin 2.5.0 / CMP 1.13.0)
         id: kn
-        uses: ShintoKosei/macos-cross-action/actions/setup-kotlin-native@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup-kotlin-native@v1
         with:
           kotlin-version: "2.5.0"
           compose-version: "1.13.0"

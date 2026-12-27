@@ -2155,7 +2155,7 @@ def _enforce_arm64_runtime_host() -> None:
             f"ERROR: Unsupported host architecture '{arch}'. iDroid executes unmodified "
             "ARM64 Apple binaries directly without CPU emulation.\n"
             "  - In GitHub Actions: set `runs-on: ubuntu-24.04-arm`\n"
-            "  - On x86_64 hosts: use `ShintoKosei/macos-cross-action` (`macos-cross`) to cross-compile,\n"
+            "  - On x86_64 hosts: use `ShintoKosei/apple-cross-action` (`apple-cross`) to cross-compile,\n"
             "    and dispatch real Apple OS testing via `macos-cross remote-test` onto free `ubuntu-24.04-arm` runners.\n"
         )
         raise SystemExit(1)
