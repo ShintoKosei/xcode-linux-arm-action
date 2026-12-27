@@ -193,6 +193,7 @@ def build_idroid_binaries(
             Path("tools") / "panel.py",
             Path("scripts") / "sym.sh",
             Path("guest") / "installer" / "entitlements.plist",
+            Path("gpu") / "record" / "adreno840.igdv",
         ):
             src_asset = idroid_src / rel_path
             if src_asset.is_file():

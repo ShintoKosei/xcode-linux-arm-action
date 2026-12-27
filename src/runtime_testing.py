@@ -189,9 +189,9 @@ _CRASH_LOG_MARKERS = (
 )
 
 GPU_RECORD_SCOPE_NOTE = (
-    "[boot-and-test] --gpu-record enabled: iDroid virtual Metal command stubbing "
-    "runs UI/CoreAnimation rendering via CPU software rasterization on headless "
-    "Linux ARM64 cloud runners (hardware GPU Metal shaders are stubbed)."
+    "[boot-and-test] Headless CPU software rasterization mode (--refresh 60): "
+    "CoreAnimation and UI rendering run via CPU software rendering on headless "
+    "Linux ARM64 cloud runners without requiring a hardware Vulkan GPU host."
 )
 
 _LIBSYSTEM_TBD = """\
@@ -879,11 +879,18 @@ def _collect_guest_crash_logs(root_dir: Path) -> str:
         if not cdir.is_dir():
             continue
         for item in sorted(cdir.iterdir()):
-            if item.is_file() and item.suffix.lower() in (".ips", ".crash", ".log"):
-                try:
-                    chunks.append(item.read_text(encoding="utf-8", errors="replace"))
-                except OSError:
-                    continue
+            if not item.is_file():
+                continue
+            suffix = item.suffix.lower()
+            if suffix not in (".ips", ".crash", ".log"):
+                continue
+            try:
+                text = item.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if suffix == ".log" and not detect_crash_in_text(text):
+                continue
+            chunks.append(text)
     return "\n\n".join(chunks)
 
 
@@ -1124,14 +1131,11 @@ def build_boot_ikernel_command(
         model,
         "--panel-port",
         str(panel_port),
+        "--refresh",
+        "60",
     ]
-    if gpu_record:
-        rec_path = (
-            Path(gpu_record_path)
-            if gpu_record_path is not None and str(gpu_record_path).strip()
-            else (root_dir.parent / "gpu-record.bin")
-        )
-        cmd.extend(["--gpu-record", str(rec_path)])
+    if gpu_record and gpu_record_path is not None and str(gpu_record_path).strip():
+        cmd.extend(["--gpu-record", str(Path(gpu_record_path))])
     if enable_di:
         di_arg = "always" if dynamic_island.strip().lower() == "always" else "activities"
         cmd.extend(["--dynamic-island", di_arg])

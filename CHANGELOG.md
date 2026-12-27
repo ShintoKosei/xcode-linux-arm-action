@@ -2,6 +2,24 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.0.4]
+
+### English
+
+Headless iOS boot compatibility fix verified on live `ubuntu-24.04-arm` E2E runs:
+
+#### Fixed & Improved
+- **Headless CPU Software Rendering Alignment (`actions/boot-and-test`)**: Fixed `ikernel` `errno 2` (`ENOENT`) exit on startup by aligning headless OS boot with upstream `tiann/iDroid` `docker/entrypoint.sh` (`--refresh 60` CPU software rendering by default; passing `--gpu-record <path>` only when an explicit existing `.igdv` GPU record file is supplied instead of a non-existent `gpu-record.bin` path).
+- **Upstream GPU Record Cache & Crash Report Filtering**: Persisted upstream `gpu/record/adreno840.igdv` inside the `cache-ikernel` tool cache and filtered harmless non-crash `.log` files in `DiagnosticReports` to prevent false-positive `crash-detected` flags during headless iOS boot.
+
+### 简体中文
+
+针对 `ubuntu-24.04-arm` 真实 E2E 运行中无头 iOS 启动的兼容性修复：
+
+#### 修复与改进
+- **对齐无头 CPU 软件渲染启动参数（`actions/boot-and-test`）**：修复 `ikernel` 启动时因不存在的 `gpu-record.bin` 触发 `errno 2`（`ENOENT`）退出的问题，对齐上游 `tiann/iDroid` `docker/entrypoint.sh`（默认以 `--refresh 60` 纯 CPU 软件渲染启动，仅在显式提供已存在的 `.igdv` 文件时传入 `--gpu-record <path>`）。
+- **缓存上游 GPU 记录文件并过滤非崩溃日志**：将上游 `gpu/record/adreno840.igdv` 随 `cache-ikernel` 一并持久化缓存，并过滤 `DiagnosticReports` 中的普通非崩溃 `.log` 文件，避免无头 iOS 启动期间误报 `crash-detected`。
+
 ## [v1.0.3]
 
 ### English

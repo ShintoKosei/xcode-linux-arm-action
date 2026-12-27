@@ -56,6 +56,7 @@ from src.runtime_testing import (
     SYSTEM_PROFILES,
     UiAction,
     _ad_hoc_sign_if_unsigned_macho,
+    _collect_guest_crash_logs,
     _compile_and_install_guest_boot_helper,
     _prepare_root_dir_for_device,
     _resolve_panel_script,
@@ -734,7 +735,8 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     assert should_enable_dynamic_island("always", "iPhone14,7") is True
     assert should_enable_dynamic_island("never", "iPhone16,1") is False
 
-    # Boot ikernel command builder (auto -> --dynamic-island activities; --gpu-record <path>)
+    # Boot ikernel command builder: --refresh 60 default headless CPU rendering;
+    # --gpu-record omitted unless an explicit existing .igdv gpu_record_path is provided
     boot_cmd = build_boot_ikernel_command(
         Path("/opt/bin/ikernel"),
         Path("/tmp/work/root"),
@@ -746,8 +748,9 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
         extra_env={"IDROID_CLIPBOARD_TEXT": "clip", "IDROID_GPS_LAT": "35.68"},
     )
     assert "--device-model" in boot_cmd and "iPhone16,1" in boot_cmd
-    gpu_idx = boot_cmd.index("--gpu-record")
-    assert boot_cmd[gpu_idx + 1] == str(Path("/tmp/work/gpu-record.bin"))
+    refresh_idx = boot_cmd.index("--refresh")
+    assert boot_cmd[refresh_idx + 1] == "60"
+    assert "--gpu-record" not in boot_cmd
     di_idx = boot_cmd.index("--dynamic-island")
     assert boot_cmd[di_idx + 1] == "activities"
     assert "OS_ACTIVITY_DT_MODE=1" in boot_cmd
@@ -755,7 +758,7 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
     assert "IDROID_GPS_LAT=35.68" in boot_cmd
     assert boot_cmd[-1] == "/sbin/launchd"
 
-    # Boot ikernel with explicit dynamic-island=always and custom gpu_record_path
+    # Boot ikernel with explicit dynamic-island=always and explicit .igdv gpu_record_path
     boot_cmd_always = build_boot_ikernel_command(
         Path("/opt/bin/ikernel"),
         Path("/tmp/work/root"),
@@ -763,11 +766,23 @@ def test_boot_and_test_multi_os_and_panel_command_builders(tmp_path: Path) -> No
         device_model="iPhone14,7",
         dynamic_island="always",
         gpu_record=True,
-        gpu_record_path="/tmp/custom-gpu.bin",
+        gpu_record_path="/tmp/adreno840.igdv",
         panel_port=9091,
     )
-    assert boot_cmd_always[boot_cmd_always.index("--gpu-record") + 1] == str(Path("/tmp/custom-gpu.bin"))
+    assert boot_cmd_always[boot_cmd_always.index("--refresh") + 1] == "60"
+    assert boot_cmd_always[boot_cmd_always.index("--gpu-record") + 1] == str(Path("/tmp/adreno840.igdv"))
     assert boot_cmd_always[boot_cmd_always.index("--dynamic-island") + 1] == "always"
+
+    # Non-crash .log files in DiagnosticReports must NOT trigger _collect_guest_crash_logs
+    diag_root = tmp_path / "diag-root"
+    diag_dir = diag_root / "Library" / "Logs" / "DiagnosticReports"
+    diag_dir.mkdir(parents=True)
+    (diag_dir / "harmless_jetsam_info.log").write_text("normal boot telemetry ok\n", encoding="utf-8")
+    assert _collect_guest_crash_logs(diag_root) == ""
+    (diag_dir / "real_crash.log").write_text("Exception Type: EXC_BAD_ACCESS (SIGSEGV)\n", encoding="utf-8")
+    assert "EXC_BAD_ACCESS" in _collect_guest_crash_logs(diag_root)
+    (diag_dir / "sample.ips").write_text('{"bug_type":"309"}\n', encoding="utf-8")
+    assert '"bug_type":"309"' in _collect_guest_crash_logs(diag_root)
 
     # panel.py & sym.sh discovery prefers iDroid-src/tools/panel.py and falls back to cached ikernel dir
     probe_wd = tmp_path / "panel-probe"
@@ -1379,6 +1394,7 @@ def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
         ("tools/panel.py", "#!/usr/bin/env python3\n"),
         ("scripts/sym.sh", "#!/usr/bin/env bash\n"),
         ("guest/installer/entitlements.plist", "<plist><dict/></plist>\n"),
+        ("gpu/record/adreno840.igdv", "IGDV"),
     ):
         p = idroid_src / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1405,6 +1421,7 @@ def test_cache_persists_panel_sym_entitlements_and_guest_boot_helper_c_clean(
     assert (cache_dir / "tools" / "panel.py").is_file()
     assert (cache_dir / "scripts" / "sym.sh").is_file()
     assert (cache_dir / "guest" / "installer" / "entitlements.plist").is_file()
+    assert (cache_dir / "gpu" / "record" / "adreno840.igdv").is_file()
 
     # 3. resolve_or_build_idroid hits 0s cache when tools/panel.py is present,
     #    and falls through to build_idroid_binaries(require_panel=True) if tools/panel.py is missing!
