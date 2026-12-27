@@ -98,6 +98,7 @@ jobs:
               print(f"MANIFEST OK: {manifest_rel} (node24 + post.mjs)")
 
           for composite_rel in (
+              "actions/stage-ios-sdk/action.yml",
               "actions/seed-xcode-cache/action.yml",
               "actions/restore-xcode-cache/action.yml",
           ):
@@ -490,6 +491,144 @@ jobs:
               assert not (sdk_stage / "ios-sdk" / "iphoneos-sdk.tar.zst").exists(), "archive must be deleted after extraction"
 
           print("OK: toolchain-mode cache validation and restore-xcode-cache finalize verified with mock archives")
+          PY
+
+      - name: Live stage-ios-sdk verification (dedicated iphoneos-sdk.tar.zst and streaming xcode-slim.tar.zst)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import io
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          repo = pathlib.Path.cwd()
+          sys.path.insert(0, str(repo))
+
+          def make_tar_zst(files: dict[str, bytes], symlinks: dict[str, str] | None = None) -> bytes:
+              buf = io.BytesIO()
+              with tarfile.open(fileobj=buf, mode="w") as tf:
+                  for name, data in files.items():
+                      info = tarfile.TarInfo(name)
+                      info.size = len(data)
+                      info.mode = 0o644
+                      tf.addfile(info, io.BytesIO(data))
+                  for link_name, target in (symlinks or {}).items():
+                      info = tarfile.TarInfo(link_name)
+                      info.type = tarfile.SYMTYPE
+                      info.linkname = target
+                      tf.addfile(info)
+              raw = buf.getvalue()
+              if shutil.which("zstd"):
+                  return subprocess.run(["zstd", "-q", "-c"], input=raw, capture_output=True, check=True).stdout
+              return raw
+
+          sdk_zst = make_tar_zst({
+              "iPhoneOS.sdk/SDKSettings.json": b'{"CanonicalName":"iphoneos"}',
+              "usr/lib/swift/iphoneos/libswiftCore.dylib": b"swift",
+              "clang-rt/libclang_rt.ios.a": b"!<arch>\n",
+          })
+          xcode_zst = make_tar_zst(
+              {
+                  "Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.2.sdk/SDKSettings.json": b'{"CanonicalName":"iphoneos"}',
+                  "Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/libswiftCore.dylib": b"swift",
+                  "Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/lib/darwin/libclang_rt.ios.a": b"!<arch>\n",
+                  "Xcode.app/Contents/Developer/usr/bin/clang": b"SKIP-ME",
+              },
+              symlinks={
+                  "Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk": "iPhoneOS18.2.sdk",
+              },
+          )
+          routes = {"/iphoneos-sdk.tar.zst": sdk_zst, "/xcode-slim.tar.zst": xcode_zst}
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  data = routes.get(self.path)
+                  if data is None:
+                      self.send_response(404)
+                      self.end_headers()
+                      return
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+              def log_message(self, fmt, *args):
+                  return
+
+          server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+          port = server.server_address[1]
+          thread = threading.Thread(target=server.serve_forever, daemon=True)
+          thread.start()
+          try:
+              with tempfile.TemporaryDirectory(prefix="stage-ios-sdk-ci-") as td:
+                  base = pathlib.Path(td)
+                  osx_dir = base / "osx-rt"
+                  osx_dir.mkdir()
+                  osx_rt = osx_dir / "libclang_rt.osx.a"
+                  osx_rt.write_bytes(b"osx")
+                  scrub = base / "scrub.json"
+
+                  def run_stage(name: str, extra: dict[str, str]):
+                      env_file = base / f"{name}.env"
+                      out_file = base / f"{name}.out"
+                      env_file.write_text("", encoding="utf-8")
+                      out_file.write_text("", encoding="utf-8")
+                      env = dict(os.environ)
+                      env.update({
+                          "GITHUB_ENV": str(env_file),
+                          "GITHUB_OUTPUT": str(out_file),
+                          "XCODE_ACTION_SCRUB_MANIFEST": str(scrub),
+                          "STAGE_DIR": str(base / name),
+                          "APPLE_CLANG_RT_OSX": str(osx_rt),
+                          "INPUT_ACCEPT-APPLE-LICENSE": "true",
+                      })
+                      env.update(extra)
+                      return subprocess.run(
+                          [sys.executable, "-m", "src.stage_ios_sdk"],
+                          cwd=repo, env=env, capture_output=True, text=True,
+                      ), env_file.read_text(encoding="utf-8")
+
+                  # 1. Dedicated iphoneos-sdk.tar.zst
+                  p1, env1 = run_stage("dedicated", {
+                      "INPUT_IOS-SDK-ARCHIVE-URL": f"http://127.0.0.1:{port}/iphoneos-sdk.tar.zst",
+                      "INPUT_IOS-SDK-ARCHIVE-SHA256": hashlib.sha256(sdk_zst).hexdigest(),
+                  })
+                  assert p1.returncode == 0, p1.stderr + p1.stdout
+                  assert "IPHONEOS_SDKROOT" in env1 and "APPLE_CLANG_RT_IOS" in env1
+                  assert (osx_dir / "libclang_rt.ios.a").is_file()
+
+                  # 2. Streaming selective extraction from xcode-slim.tar.zst
+                  p2, env2 = run_stage("streaming", {
+                      "INPUT_XCODE-ARCHIVE-URL": f"http://127.0.0.1:{port}/xcode-slim.tar.zst",
+                      "INPUT_XCODE-ARCHIVE-SHA256": hashlib.sha256(xcode_zst).hexdigest(),
+                  })
+                  assert p2.returncode == 0, p2.stderr + p2.stdout
+                  assert (base / "streaming" / "iPhoneOS.sdk" / "SDKSettings.json").is_file()
+                  assert not any((base / "streaming").rglob("clang"))
+
+                  # 3. Tampered streaming SHA-256 must fail and wipe stage dir
+                  p3, _ = run_stage("tampered", {
+                      "INPUT_XCODE-ARCHIVE-URL": f"http://127.0.0.1:{port}/xcode-slim.tar.zst",
+                      "INPUT_XCODE-ARCHIVE-SHA256": "0" * 64,
+                  })
+                  assert p3.returncode != 0 and not (base / "tampered").exists()
+
+                  recorded = json.loads(scrub.read_text(encoding="utf-8"))["scrub_paths"]
+                  assert str(osx_dir / "libclang_rt.ios.a") in recorded
+          finally:
+              server.shutdown()
+              server.server_close()
+              thread.join(timeout=5)
+          print("OK: stage-ios-sdk dedicated + streaming zstd verification passed")
           PY
 
   xcodebuild-smoke:

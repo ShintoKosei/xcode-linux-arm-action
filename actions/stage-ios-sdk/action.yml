@@ -1,0 +1,66 @@
+name: "Stage iPhoneOS SDK from Private URL (Zero-Mac)"
+author: "ShintoKosei"
+description: "Stream iPhoneOS.sdk and libclang_rt.ios.a directly on Linux from a private URL with zero macOS runners."
+branding:
+  icon: "download"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of the Apple Xcode Software License Agreement."
+    required: false
+    default: "false"
+  ios-sdk-archive-url:
+    description: "Recommended private URL to the ~75-90 MB iphoneos-sdk.tar.zst from create-private-xcode-archive.sh --emit-ios-sdk."
+    required: false
+    default: ""
+  ios-sdk-archive-sha256:
+    description: "Optional SHA-256 hex digest to verify ios-sdk-archive-url."
+    required: false
+    default: ""
+  xcode-archive-url:
+    description: "Fallback private URL to a full slim Xcode .tar.zst; streams only iPhoneOS*.sdk, swift/iphoneos, and libclang_rt.ios*.a."
+    required: false
+    default: ""
+  xcode-archive-sha256:
+    description: "Optional full-stream SHA-256 hex digest to verify xcode-archive-url."
+    required: false
+    default: ""
+  archive-headers:
+    description: "Optional newline-separated HTTP headers (Header: Value) sent when downloading the archive."
+    required: false
+    default: ""
+
+outputs:
+  ios-sdk-path:
+    description: "Path to the extracted iPhoneOS.sdk directory."
+    value: ${{ steps.stage.outputs.ios-sdk-path }}
+  clang-rt-ios-path:
+    description: "Path to libclang_rt.ios.a when present in the archive."
+    value: ${{ steps.stage.outputs.clang-rt-ios-path }}
+  sha256:
+    description: "Verified SHA-256 hex digest of the downloaded or streamed archive."
+    value: ${{ steps.stage.outputs.sha256 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Register unconditional post-job cleanup
+      uses: ShintoKosei/xcode-linux-arm-action/actions/cleanup-hook@v1
+      with:
+        accept-apple-license: ${{ inputs.accept-apple-license }}
+        scrub-paths: ${{ runner.temp }}/.xcode-linux-arm-ios-sdk
+
+    - name: Download or stream iPhoneOS.sdk and bridge clang runtime
+      id: stage
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../..
+        STAGE_DIR: ${{ runner.temp }}/.xcode-linux-arm-ios-sdk
+        INPUT_ACCEPT-APPLE-LICENSE: ${{ inputs.accept-apple-license }}
+        INPUT_IOS-SDK-ARCHIVE-URL: ${{ inputs.ios-sdk-archive-url }}
+        INPUT_IOS-SDK-ARCHIVE-SHA256: ${{ inputs.ios-sdk-archive-sha256 }}
+        INPUT_XCODE-ARCHIVE-URL: ${{ inputs.xcode-archive-url }}
+        INPUT_XCODE-ARCHIVE-SHA256: ${{ inputs.xcode-archive-sha256 }}
+        INPUT_ARCHIVE-HEADERS: ${{ inputs.archive-headers }}
+      run: python3 -m src.stage_ios_sdk

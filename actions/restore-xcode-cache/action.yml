@@ -1,6 +1,6 @@
 name: "Restore Private Xcode Cache"
 author: "ShintoKosei"
-description: "Restore a repository-scoped slim Xcode or iPhoneOS SDK from actions/cache with SHA-256 verification."
+description: "Fallback cache restorer (not recommended: macOS seeding & 7-day eviction; prefer 'url' / stage-ios-sdk)."
 branding:
   icon: "smartphone"
   color: "purple"
@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "false"
   component:
-    description: "Cache component to restore: 'xcode-slim' or 'iphoneos-sdk'."
+    description: "Cache component to restore: 'xcode-slim' or 'iphoneos-sdk' ('url' / stage-ios-sdk is recommended; 'cache' is subject to macOS runner queues when seeding and 7-day GitHub cache eviction)."
     required: false
     default: "xcode-slim"
   cache-key-prefix:

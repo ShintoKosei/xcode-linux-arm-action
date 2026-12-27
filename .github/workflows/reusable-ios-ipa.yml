@@ -9,7 +9,7 @@ on:
         required: true
         default: false
       toolchain-mode:
-        description: "Xcode provisioning mode: 'cache' (repository actions/cache seeded by seed-xcode-cache; zero buckets/secrets), 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies)."
+        description: "Xcode provisioning mode: 'url' (recommended; private S3/R2 archive URL), 'xcfetch' (Apple ID session cookies), or 'cache' (not recommended: subject to macOS runner queues when seeding and 7-day GitHub cache eviction)."
         type: string
         required: false
         default: "url"

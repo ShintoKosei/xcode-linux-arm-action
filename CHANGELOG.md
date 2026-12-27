@@ -2,6 +2,32 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.1.1] - 2026-12-27
+
+### English
+
+Restores **`toolchain-mode: "url"`** (private S3 / Cloudflare R2 `.tar.zst`) as the recommended 100% Zero-Mac primary mode and introduces `actions/stage-ios-sdk` for direct Linux iOS SDK staging. All `v1.1.0` cache tooling remains intact for backward compatibility.
+
+#### Added
+- **`actions/stage-ios-sdk` (`src/stage_ios_sdk.py`)**: Pure-Linux composite action that downloads a dedicated `~75-90 MB` `iphoneos-sdk.tar.zst` (`ios-sdk-archive-url`) **or** streams a full `xcode-archive-url` through `zstd -dc | tar` extracting only `iPhoneOS*.sdk`, `usr/lib/swift/iphoneos`, and `libclang_rt.ios*.a` / `libclang_rt.osx.a` without writing the full 1.5 GB archive to disk. Verifies optional SHA-256 digests (`hmac.compare_digest`), exports `IPHONEOS_SDKROOT` / `APPLE_CLANG_RT_IOS`, bridges `libclang_rt.ios*.a` next to `APPLE_CLANG_RT_OSX`, and registers every path for unconditional `dist/post.mjs` removal.
+
+#### Changed
+- **Recommended Mode Reordered (`README.md`, `README.zh-CN.md`, `action.yml`, `reusable-ios-ipa.yml`, `examples/kmp-compose-ios-relay.yml`)**: Restored **`toolchain-mode: "url"`** as Mode A (Recommended) and moved **`toolchain-mode: "cache"`** (`seed-xcode-cache` / `restore-xcode-cache`) to Mode C (Not Recommended fallback) with explicit warnings about congested `macos-*` seeding queues and GitHub `actions/cache` 7-day inactivity / 10 GB eviction.
+- **`examples/kmp-compose-ios-relay.yml`**: Restored to a 100% Zero-Mac 2-job Linux workflow (`actions/stage-ios-sdk@v1` on `ubuntu-24.04` -> `toolchain-mode: "url"` on `ubuntu-24.04-arm`).
+- **CI**: Added live synthetic `iphoneos-sdk.tar.zst` + streaming `xcode-slim.tar.zst` end-to-end verification for `actions/stage-ios-sdk` in `.github/workflows/ci.yml`.
+
+### 简体中文
+
+恢复 **`toolchain-mode: "url"`**（私有 S3 / Cloudflare R2 `.tar.zst`）作为 100% 零 Mac 推荐首选模式，并新增纯 Linux 直拉子 Action `actions/stage-ios-sdk`；完整保留 `v1.1.0` 缓存工具以维持向后兼容。
+
+#### 新增
+- **`actions/stage-ios-sdk`（`src/stage_ios_sdk.py`）**：纯 Linux 复合 Action，支持直拉约 75–90 MB 的独立 `iphoneos-sdk.tar.zst`（`ios-sdk-archive-url`），或通过流式管道 `zstd -dc | tar` 直接从 `xcode-archive-url` 仅抽取 `iPhoneOS*.sdk`、`usr/lib/swift/iphoneos` 与 `libclang_rt.ios*.a` / `libclang_rt.osx.a`（无需将 1.5 GB 完整 Xcode 落盘）。支持流式全文 SHA-256 校验（`hmac.compare_digest`），导出 `IPHONEOS_SDKROOT` / `APPLE_CLANG_RT_IOS`，自动将 `libclang_rt.ios*.a` 桥接到 `APPLE_CLANG_RT_OSX` 同级目录，并注册所有路径交由 `dist/post.mjs` 无条件擦除。
+
+#### 变更
+- **推荐顺位与警示更新（`README.md`、`README.zh-CN.md`、`action.yml`、`reusable-ios-ipa.yml`、`examples/kmp-compose-ios-relay.yml`）**：将 **`toolchain-mode: "url"`** 恢复为模式 A（推荐首选），将 **`toolchain-mode: "cache"`**（`seed-xcode-cache` / `restore-xcode-cache`）移至模式 C（不推荐兜底），并醒目标注首次播种需排队拥挤的 `macos-*` Runner 以及 GitHub `actions/cache` **7 天无访问自动清退**与 **10 GB 驱逐**风险。
+- **`examples/kmp-compose-ios-relay.yml`**：恢复为 100% 零 `macos-*` Runner 的双 Linux Job 模板（Job 1 `ubuntu-24.04` 使用 `actions/stage-ios-sdk@v1`，Job 2 `ubuntu-24.04-arm` 使用 `toolchain-mode: "url"`）。
+- **CI**：在 `.github/workflows/ci.yml` 新增 `actions/stage-ios-sdk` 的合成 `iphoneos-sdk.tar.zst` 与流式 `xcode-slim.tar.zst` 端到端实跑校验。
+
 ## [v1.1.0]
 
 ### English

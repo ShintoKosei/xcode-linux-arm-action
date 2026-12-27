@@ -1,4 +1,4 @@
-# 2-Job Zero-Mac-Runner Relay: Kotlin Multiplatform / Compose Multiplatform -> iOS .ipa
+# 2-Job 100% Zero-Mac Relay: Kotlin Multiplatform / Compose Multiplatform -> iOS .ipa
 #
 # Modernized Stack:
 #   - Gradle 9.9.4 (`gradle/actions/setup-gradle@v6`)
@@ -6,28 +6,22 @@
 #   - Temurin JDK 21 (compatible with JDK 25 as well)
 #
 # Job 1 (ubuntu-24.04 x86_64):
-#   Restores the ~75-90 MB `iphoneos-sdk` cache package, then compiles and links the KMP / Compose
-#   Multiplatform `iosArm64` `.framework` natively on Linux x86_64 using
-#   `ShintoKosei/macos-cross-action` + LLVM `ld64.lld` at full JVM speed. Running Gradle/JVM on Linux
-#   avoids Apple Silicon MAP_JIT APRR traps (`SIGILL`) inside Neoverse-N2 `ikernel`.
+#   Streams `iPhoneOS.sdk` + `libclang_rt.ios.a` directly on Linux via `actions/stage-ios-sdk@v1`
+#   (from `IOS_SDK_ARCHIVE_URL` ~75-90 MB, or streaming selectively from `XCODE_ARCHIVE_URL`), then
+#   compiles and links the KMP / Compose Multiplatform `iosArm64` `.framework` natively on Linux
+#   x86_64 using `ShintoKosei/macos-cross-action` + LLVM `ld64.lld` at full JVM speed. Running
+#   Gradle/JVM on Linux avoids Apple Silicon MAP_JIT APRR traps (`SIGILL`) inside Neoverse-N2 `ikernel`.
 #
 # Job 2 (ubuntu-24.04-arm aarch64):
-#   Restores the slim Xcode archive (`toolchain-mode: "cache"`), downloads the pre-linked `.framework`,
-#   compiles the Swift/SwiftUI iOS wrapper target via headless `xcodebuild` inside `iDroid`, signs
-#   with `rcodesign`, and audits the `.ipa`.
+#   Uses `toolchain-mode: "url"` (Mode A, recommended — zero macOS runners, no 7-day cache eviction),
+#   downloads the pre-linked `.framework`, compiles the Swift/SwiftUI iOS wrapper target via headless
+#   `xcodebuild` inside `iDroid`, signs with `rcodesign`, and audits the `.ipa`.
 #
-# Zero buckets, zero Apple ID cookies, zero Apple secrets (Mode A, toolchain-mode "cache"):
-#   1. ONE time, from the default branch, run this workflow manually (workflow_dispatch) with
-#      `seed_xcode_cache: true`. The `seed-xcode-cache` job runs on a GitHub-hosted macOS runner,
-#      verifies the preinstalled Xcode's Apple signature, thins and packs it, and stores two caches
-#      (slim Xcode + iphoneos-sdk) in YOUR repository-scoped actions/cache. Nothing leaves your repo.
-#      Seeding is refused on pull_request events (cache-poisoning guard).
-#   2. Every later run restores those caches in seconds. Repository caches are scoped to your repo
-#      and its default branch, so no Apple bytes are ever published or redistributed.
-#   Alternatives: toolchain-mode "url" (your private S3/R2 URL + XCODE_ARCHIVE_URL / _SHA256 secrets)
-#   or "xcfetch" (your own Apple ID cookies in XCFETCH_COOKIES_B64).
-#
-# Optional repository secrets (signing only; omit for ad-hoc signing):
+# Required repository secrets (Mode A, private S3 / Cloudflare R2 URL):
+#   - XCODE_ARCHIVE_URL              (thin slim Xcode .tar.zst from create-private-xcode-archive.sh --thin-arm64)
+# Optional repository secrets:
+#   - IOS_SDK_ARCHIVE_URL            (recommended ~75-90 MB iphoneos-sdk.tar.zst from --emit-ios-sdk; falls back to streaming XCODE_ARCHIVE_URL)
+#   - IOS_SDK_ARCHIVE_SHA256 / XCODE_ARCHIVE_SHA256 / XCODE_ARCHIVE_HEADERS
 #   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64
 
 name: KMP Compose Multiplatform iOS IPA (Zero-Mac Relay)
@@ -37,32 +31,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      seed_xcode_cache:
-        description: "Seed the repository Xcode caches (run once, from the default branch)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 jobs:
-  seed-xcode-cache:
-    name: Seed Xcode Caches (macOS runner, manual, default branch only)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.seed_xcode_cache && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - name: Verify, thin and cache the preinstalled Xcode
-        uses: ShintoKosei/xcode-linux-arm-action/actions/seed-xcode-cache@v1
-        with:
-          accept-apple-license: "true"
-          thin-arm64: "true"
-          emit-ios-sdk: "true"
-
   build-kmp-ios-framework:
     name: Build KMP iosArm64 Framework (Linux x86_64)
-    if: ${{ !inputs.seed_xcode_cache }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -81,17 +56,21 @@ jobs:
           gradle-version: "9.9.4"
 
       # Public Apple CLT components (MacOSX.sdk + libclang_rt.osx.a) are fetched by macos-cross-action;
-      # the iPhoneOS.sdk comes from your repository-scoped actions/cache below (zero buckets, zero secrets).
+      # iPhoneOS.sdk + libclang_rt.ios.a are streamed directly from your private S3/R2 URL below (0 macOS runners).
       - name: Setup Apple SDKs and LLVM cross-linker
         uses: ShintoKosei/macos-cross-action/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
 
-      - name: Restore iPhoneOS.sdk + libclang_rt.ios.a (~75-90 MB) from repository actions/cache
-        uses: ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1
+      - name: Stage iPhoneOS.sdk + libclang_rt.ios.a directly on Linux (Zero-Mac)
+        uses: ShintoKosei/xcode-linux-arm-action/actions/stage-ios-sdk@v1
         with:
           accept-apple-license: "true"
-          component: "iphoneos-sdk"
+          ios-sdk-archive-url: ${{ secrets.IOS_SDK_ARCHIVE_URL }}
+          ios-sdk-archive-sha256: ${{ secrets.IOS_SDK_ARCHIVE_SHA256 }}
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
 
       - name: Unlock Kotlin/Native Linux ios_arm64 target (Kotlin 2.5.0 / CMP 1.13.0)
         id: kn
@@ -120,19 +99,12 @@ jobs:
 
   package-ios-ipa:
     name: Build, Sign & Audit iOS IPA (Linux ARM64 iDroid)
-    if: ${{ !inputs.seed_xcode_cache }}
     needs: build-kmp-ios-framework
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Restore slim Xcode archive from repository actions/cache (Mode A, zero buckets / secrets)
-        uses: ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1
-        with:
-          accept-apple-license: "true"
-          component: "xcode-slim"
 
       - name: Download pre-linked ComposeApp.framework
         uses: actions/download-artifact@v8
@@ -145,9 +117,11 @@ jobs:
         uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
-          # Mode A: the slim Xcode archive restored above (XCODE_CACHE_ARCHIVE_PATH / _SHA256 are exported
-          # by restore-xcode-cache). Mode B/C alternatives: toolchain-mode "url" (xcode-archive-url) or "xcfetch".
-          toolchain-mode: "cache"
+          # Mode A (recommended): private S3 / Cloudflare R2 .tar.zst URL — 0 macOS runners, no 7-day eviction.
+          toolchain-mode: "url"
+          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          xcode-archive-sha256: ${{ secrets.XCODE_ARCHIVE_SHA256 }}
+          xcode-archive-headers: ${{ secrets.XCODE_ARCHIVE_HEADERS }}
           cache-ikernel: "true"
           free-disk-space: "true"
           timeout-minutes: "60"

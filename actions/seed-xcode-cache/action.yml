@@ -1,6 +1,6 @@
 name: "Seed Private Xcode Cache"
 author: "ShintoKosei"
-description: "Package the runner's signed Xcode into slim and iPhoneOS SDK caches in your own repository actions/cache."
+description: "Fallback cache seeder (not recommended: macOS seeding queue & 7-day eviction; prefer toolchain-mode 'url')."
 branding:
   icon: "smartphone"
   color: "purple"
@@ -31,7 +31,7 @@ inputs:
     required: false
     default: "true"
   cache-key-prefix:
-    description: "Cache key prefix."
+    description: "Cache key prefix ('url' is recommended; 'cache' is subject to macOS runner queues when seeding and 7-day GitHub cache eviction)."
     required: false
     default: "xcode-linux-arm-v1"
 

@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "false"
   toolchain-mode:
-    description: "Xcode provisioning mode: 'url' (private archive URL), 'xcfetch' (Apple ID session cookies via xcfetch + unxip), or 'cache' (archive restored by actions/restore-xcode-cache)."
+    description: "Xcode provisioning mode: 'url' (recommended; private S3/R2 archive URL), 'xcfetch' (Apple ID session cookies via xcfetch + unxip), or 'cache' (not recommended: subject to macOS runner queues when seeding and 7-day GitHub cache eviction)."
     required: false
     default: "url"
   xcode-archive-url:
