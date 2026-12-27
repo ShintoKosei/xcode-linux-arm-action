@@ -1,0 +1,124 @@
+name: "Seed Private Xcode Cache"
+author: "ShintoKosei"
+description: "Package the runner's signed Xcode into slim and iPhoneOS SDK caches in your own repository actions/cache."
+branding:
+  icon: "smartphone"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of the Apple Xcode Software License Agreement."
+    required: false
+    default: "false"
+  xcode-path:
+    description: "Optional explicit path to Xcode.app (defaults to xcode-select)."
+    required: false
+    default: ""
+  xcode-version:
+    description: "Optional Xcode version selector such as '16.2' under /Applications."
+    required: false
+    default: ""
+  thin-arm64:
+    description: "Thin host fat Mach-O binaries to arm64 (never touches SDKs or clang runtime dirs)."
+    required: false
+    default: "true"
+  include-metal:
+    description: "Include the Metal toolchain in the slim archive."
+    required: false
+    default: "false"
+  emit-ios-sdk:
+    description: "Also emit the standalone ~75-90 MB iphoneos-sdk cache for Linux cross-linking."
+    required: false
+    default: "true"
+  cache-key-prefix:
+    description: "Cache key prefix."
+    required: false
+    default: "xcode-linux-arm-v1"
+
+outputs:
+  slim-cache-key:
+    description: "Cache key of the slim Xcode archive."
+    value: ${{ steps.keys.outputs.slim-cache-key }}
+  ios-sdk-cache-key:
+    description: "Cache key of the iphoneos-sdk archive."
+    value: ${{ steps.keys.outputs.ios-sdk-cache-key }}
+  xcode-version:
+    description: "Seeded Xcode version."
+    value: ${{ steps.keys.outputs.xcode-version }}
+  xcode-build:
+    description: "Seeded Xcode product build version."
+    value: ${{ steps.keys.outputs.xcode-build }}
+  slim-sha256:
+    description: "SHA-256 of the slim archive (empty when the entry already existed)."
+    value: ${{ steps.prepare.outputs.slim-sha256 }}
+  ios-sdk-sha256:
+    description: "SHA-256 of the iphoneos-sdk archive (empty when the entry already existed)."
+    value: ${{ steps.prepare.outputs.ios-sdk-sha256 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Register unconditional post-job cleanup
+      uses: ShintoKosei/xcode-linux-arm-action/actions/cleanup-hook@v1
+      with:
+        accept-apple-license: ${{ inputs.accept-apple-license }}
+        scrub-paths: .xcode-linux-arm-cache
+
+    - name: Compute deterministic cache keys
+      id: keys
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../..
+        INPUT_ACCEPT-APPLE-LICENSE: ${{ inputs.accept-apple-license }}
+        INPUT_XCODE-PATH: ${{ inputs.xcode-path }}
+        INPUT_XCODE-VERSION: ${{ inputs.xcode-version }}
+        INPUT_CACHE-KEY-PREFIX: ${{ inputs.cache-key-prefix }}
+      run: python3 -m src.xcode_cache seed-keys
+
+    - name: Probe existing slim cache entry
+      id: lookup-slim
+      uses: actions/cache/restore@v6
+      with:
+        path: .xcode-linux-arm-cache/slim
+        key: ${{ steps.keys.outputs.slim-cache-key }}
+        lookup-only: true
+
+    - name: Probe existing iphoneos-sdk cache entry
+      id: lookup-sdk
+      if: ${{ inputs.emit-ios-sdk == 'true' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: .xcode-linux-arm-cache/ios-sdk
+        key: ${{ steps.keys.outputs.ios-sdk-cache-key }}
+        lookup-only: true
+
+    - name: Verify Apple signature and package archives
+      id: prepare
+      if: ${{ steps.lookup-slim.outputs.cache-hit != 'true' || (inputs.emit-ios-sdk == 'true' && steps.lookup-sdk.outputs.cache-hit != 'true') }}
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../..
+        INPUT_ACCEPT-APPLE-LICENSE: ${{ inputs.accept-apple-license }}
+        INPUT_XCODE-PATH: ${{ inputs.xcode-path }}
+        INPUT_XCODE-VERSION: ${{ inputs.xcode-version }}
+        INPUT_THIN-ARM64: ${{ inputs.thin-arm64 }}
+        INPUT_INCLUDE-METAL: ${{ inputs.include-metal }}
+        INPUT_EMIT-IOS-SDK: ${{ inputs.emit-ios-sdk }}
+        INPUT_BUILD-SLIM: ${{ steps.lookup-slim.outputs.cache-hit != 'true' }}
+        INPUT_BUILD-IOS-SDK: ${{ steps.lookup-sdk.outputs.cache-hit != 'true' }}
+        INPUT_CACHE-KEY-PREFIX: ${{ inputs.cache-key-prefix }}
+      run: python3 -m src.xcode_cache seed-prepare
+
+    - name: Save slim Xcode cache
+      if: ${{ steps.lookup-slim.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: .xcode-linux-arm-cache/slim
+        key: ${{ steps.keys.outputs.slim-cache-key }}
+
+    - name: Save iphoneos-sdk cache
+      if: ${{ inputs.emit-ios-sdk == 'true' && steps.lookup-sdk.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: .xcode-linux-arm-cache/ios-sdk
+        key: ${{ steps.keys.outputs.ios-sdk-cache-key }}

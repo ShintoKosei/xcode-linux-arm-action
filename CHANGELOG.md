@@ -2,6 +2,40 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.1.0]
+
+### English
+
+Adds a zero-secret, zero-bucket Xcode supply mode backed by your own repository `actions/cache`:
+
+#### Added
+- **`toolchain-mode: "cache"` (Mode A)**: provision Xcode from a slim `.tar.zst` restored by `actions/restore-xcode-cache` (`xcode-archive-path`, falling back to `XCODE_CACHE_ARCHIVE_PATH`; SHA-256 from `xcode-archive-sha256`, `XCODE_CACHE_ARCHIVE_SHA256`, or the sibling `manifest.json`, verified with a constant-time compare). The archive is deleted right after extraction to save disk on `ubuntu-24.04-arm`. No Apple ID cookies, no external S3/R2 bucket, no public redistribution; `url` and `xcfetch` modes are unchanged.
+- **`actions/seed-xcode-cache`** (GitHub-hosted macOS runner, one-time, default branch only): verifies the preinstalled Xcode's Apple code signature, packs a thin slim archive plus a standalone `iphoneos-sdk` package, and saves both to your repository-scoped `actions/cache` with deterministic, idempotent keys. Refuses `pull_request` events to prevent cache poisoning.
+- **`actions/restore-xcode-cache`** (Linux `x86_64` or `aarch64`): restores `xcode-slim` (exports `XCODE_CACHE_ARCHIVE_PATH` / `XCODE_CACHE_ARCHIVE_SHA256`) or the ~75-90 MB `iphoneos-sdk` (exports `IPHONEOS_SDKROOT` and `APPLE_CLANG_RT_IOS`, and bridges `libclang_rt.ios*.a` next to `APPLE_CLANG_RT_OSX` for Kotlin/Native `ios_arm64` cross-links), with `fail-on-cache-miss` guidance.
+- **`tools/create-private-xcode-archive.sh --thin-arm64 / --emit-ios-sdk`**: `lipo -thin arm64` on host tools of a copy of Xcode (SDKs, clang runtimes, and Swift runtimes are never modified, so Apple signatures stay intact; roughly 1.3-1.5 GB, well under the 10 GB cache limit) and a standalone `iphoneos-sdk.tar.zst`.
+- **Reusable workflow & KMP relay example** support `toolchain-mode: "cache"`; CI exercises `restore-xcode-cache` and cache-mode validation against synthetic mock archives.
+
+#### Security & compliance
+- Every action requires `accept-apple-license: "true"` and fails closed with the Apple SLA URL.
+- Temporary archives, extracted SDKs, and staging directories are registered for unconditional removal by `dist/post.mjs`, including when `restore-xcode-cache` runs alone.
+- Releases ship `assets: []`; caches never leave your repository scope.
+
+### 简体中文
+
+新增基于你自己仓库 `actions/cache` 的零密钥、零存储桶 Xcode 供给模式：
+
+#### 新增
+- **`toolchain-mode: "cache"`（模式 A）**：从 `actions/restore-xcode-cache` 恢复的精简 `.tar.zst` 提供 Xcode（`xcode-archive-path`，缺省回退 `XCODE_CACHE_ARCHIVE_PATH`；SHA-256 取自 `xcode-archive-sha256`、`XCODE_CACHE_ARCHIVE_SHA256` 或同目录 `manifest.json`，并以恒定时间比较校验）。解压后立即删除归档以节省 `ubuntu-24.04-arm` 磁盘。无需 Apple ID Cookie、无需外部 S3/R2 存储桶、无任何公开再分发；`url` 与 `xcfetch` 模式保持不变。
+- **`actions/seed-xcode-cache`**（GitHub 托管 macOS Runner，仅需一次、仅限默认分支）：校验宿主机预装 Xcode 的 Apple 代码签名，打包 arm64 瘦身精简归档与独立 `iphoneos-sdk` 包，并以确定性、幂等的 key 保存到你仓库作用域的 `actions/cache`。拒绝 `pull_request` 事件以防缓存投毒。
+- **`actions/restore-xcode-cache`**（Linux `x86_64` 或 `aarch64`）：恢复 `xcode-slim`（导出 `XCODE_CACHE_ARCHIVE_PATH` / `XCODE_CACHE_ARCHIVE_SHA256`）或约 75–90 MB 的 `iphoneos-sdk`（导出 `IPHONEOS_SDKROOT` 与 `APPLE_CLANG_RT_IOS`，并把 `libclang_rt.ios*.a` 桥接到 `APPLE_CLANG_RT_OSX` 同级目录，供 Kotlin/Native `ios_arm64` 交叉链接零配置使用），并提供 `fail-on-cache-miss` 引导。
+- **`tools/create-private-xcode-archive.sh --thin-arm64 / --emit-ios-sdk`**：仅对 Xcode 副本中的宿主工具执行 `lipo -thin arm64`（绝不修改 SDK、clang 运行时与 Swift 运行时，Apple 签名保持完整；约 1.3–1.5 GB，远低于 10 GB 缓存上限），并输出独立 `iphoneos-sdk.tar.zst`。
+- **可复用工作流与 KMP 接力示例**支持 `toolchain-mode: "cache"`；CI 使用合成 mock 归档实跑 `restore-xcode-cache` 与 cache 模式参数校验。
+
+#### 安全与合规
+- 所有 Action 均强制要求 `accept-apple-license: "true"`，否则立即失败并给出 Apple SLA 链接。
+- 临时归档、解压的 SDK 与暂存目录均注册并由 `dist/post.mjs` 无条件擦除（包括单独运行 `restore-xcode-cache` 的场景）。
+- Release 始终为 `assets: []`；缓存绝不离开你的仓库作用域。
+
 ## [v1.0.4]
 
 ### English

@@ -80,6 +80,7 @@ jobs:
               "action.yml",
               "actions/test-binary/action.yml",
               "actions/boot-and-test/action.yml",
+              "actions/cleanup-hook/action.yml",
           )
           for manifest_rel in required_manifests:
               mpath = pathlib.Path(manifest_rel)
@@ -95,6 +96,24 @@ jobs:
               assert main_rel.is_file(), f"{manifest_rel} main missing: {main_rel}"
               assert post_rel.is_file(), f"{manifest_rel} post missing: {post_rel}"
               print(f"MANIFEST OK: {manifest_rel} (node24 + post.mjs)")
+
+          for composite_rel in (
+              "actions/seed-xcode-cache/action.yml",
+              "actions/restore-xcode-cache/action.yml",
+          ):
+              cpath = pathlib.Path(composite_rel)
+              assert cpath.is_file(), f"Missing composite action manifest: {composite_rel}"
+              cdata = yaml.safe_load(cpath.read_text(encoding="utf-8"))
+              cruns = cdata.get("runs") or {}
+              assert cruns.get("using") == "composite", f"{composite_rel} must use composite"
+              assert (cdata.get("inputs") or {}).get("accept-apple-license", {}).get("default") == "false", (
+                  f"{composite_rel} must default accept-apple-license to 'false'"
+              )
+              steps = cruns.get("steps") or []
+              assert any(str(s.get("uses", "")).endswith("actions/cleanup-hook@v1") for s in steps), (
+                  f"{composite_rel} must register actions/cleanup-hook@v1"
+              )
+              print(f"MANIFEST OK: {composite_rel} (composite + cleanup-hook@v1)")
 
           examples = sorted(pathlib.Path("examples").glob("*.yml"))
           assert len(examples) >= 8, f"Expected 8+ example workflows, found {len(examples)}"
@@ -304,6 +323,173 @@ jobs:
               f"Verified live idroid-installd: {installd} ({size} bytes, arm64, "
               f"LC_CODE_SIGNATURE=ok, platform-application=True, entitlements={len(entitlements)})"
           )
+          PY
+
+      - name: Live toolchain-mode cache validation and restore-xcode-cache finalize (synthetic mock archives)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import io
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import tarfile
+          import tempfile
+
+          repo = pathlib.Path.cwd()
+          sys.path.insert(0, str(repo))
+          from src.preflight import ALLOWED_TOOLCHAIN_MODES, validate_toolchain_mode
+
+          # --- toolchain-mode "cache" argument validation -------------------------------------
+          assert "cache" in ALLOWED_TOOLCHAIN_MODES, ALLOWED_TOOLCHAIN_MODES
+          os.environ.pop("XCODE_CACHE_ARCHIVE_PATH", None)
+          try:
+              validate_toolchain_mode("cache", xcode_archive_path="", require_credentials=True)
+          except ValueError as exc:
+              assert "restore-xcode-cache" in str(exc), exc
+          else:
+              raise AssertionError("cache mode without an archive path must fail with guidance")
+
+          def make_tar(entries: dict[str, bytes]) -> bytes:
+              buf = io.BytesIO()
+              with tarfile.open(fileobj=buf, mode="w") as tf:
+                  for name, data in entries.items():
+                      info = tarfile.TarInfo(name)
+                      info.size = len(data)
+                      tf.addfile(info, io.BytesIO(data))
+              return buf.getvalue()
+
+          def write_component(root: pathlib.Path, kind: str, archive_name: str, payload: bytes,
+                              component: str, tamper: bool = False) -> pathlib.Path:
+              cache_dir = root / kind
+              cache_dir.mkdir(parents=True, exist_ok=True)
+              archive = cache_dir / archive_name
+              archive.write_bytes(payload)
+              digest = hashlib.sha256(payload).hexdigest()
+              manifest = {
+                  "component": component,
+                  "xcode_version": "0.0",
+                  "build_version": "MOCK",
+                  "sha256": ("0" * 64) if tamper else digest,
+                  "size_bytes": len(payload),
+                  "thin_arm64": True,
+              }
+              (cache_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+              return archive
+
+          def run_restore(staging: pathlib.Path, component: str, *, license: str = "true",
+                          fail_on_miss: str = "true", extra_env: dict[str, str] | None = None):
+              env_file = staging.parent / f"{component}-github-env.txt"
+              out_file = staging.parent / f"{component}-github-output.txt"
+              env_file.write_text("", encoding="utf-8")
+              out_file.write_text("", encoding="utf-8")
+              env = dict(os.environ)
+              env.update({
+                  "GITHUB_ENV": str(env_file),
+                  "GITHUB_OUTPUT": str(out_file),
+                  "GITHUB_WORKSPACE": str(staging.parent),
+                  "INPUT_ACCEPT_APPLE_LICENSE": license,
+                  "INPUT_COMPONENT": component,
+                  "INPUT_STAGING_DIR": str(staging),
+                  "INPUT_FAIL_ON_CACHE_MISS": fail_on_miss,
+              })
+              env.update(extra_env or {})
+              proc = subprocess.run(
+                  [sys.executable, "-m", "src.xcode_cache", "restore-finalize"],
+                  cwd=repo, env=env, capture_output=True, text=True,
+              )
+              return proc, env_file.read_text(encoding="utf-8"), out_file.read_text(encoding="utf-8")
+
+          with tempfile.TemporaryDirectory(prefix="xcode-cache-mock-") as td:
+              base = pathlib.Path(td)
+
+              # --- xcode-slim component ------------------------------------------------------
+              slim_stage = base / "slim-stage"
+              slim_archive = write_component(
+                  slim_stage, "slim", "xcode-slim.tar.zst",
+                  make_tar({"Xcode.app/Contents/Info.plist": b"mock"}), "xcode-slim",
+              )
+              proc, env_txt, out_txt = run_restore(slim_stage, "xcode-slim")
+              assert proc.returncode == 0, proc.stderr + proc.stdout
+              assert "XCODE_CACHE_ARCHIVE_PATH" in env_txt and str(slim_archive) in env_txt, env_txt
+              assert "XCODE_CACHE_ARCHIVE_SHA256" in env_txt, env_txt
+              assert "cache-hit" in out_txt and "true" in out_txt, out_txt
+
+              # toolchain-mode cache now validates against the restored archive path.
+              validate_toolchain_mode("cache", xcode_archive_path=str(slim_archive), require_credentials=True)
+
+              # End-to-end provision_xcode(toolchain_mode="cache") extracts and deletes the archive.
+              from src.stage_rootfs import provision_xcode
+              e2e_stage = base / "e2e-slim-stage"
+              e2e_payload = make_tar({"Xcode.app/Contents/Info.plist": b"<plist/>"})
+              import shutil as _shutil
+              if _shutil.which("zstd"):
+                  e2e_payload = subprocess.run(
+                      ["zstd", "-q", "-c"],
+                      input=e2e_payload,
+                      capture_output=True,
+                      check=True,
+                  ).stdout
+              e2e_archive = write_component(e2e_stage, "slim", "xcode-slim.tar.zst", e2e_payload, "xcode-slim")
+              e2e_root = base / "e2e-root"
+              app_out = provision_xcode(
+                  e2e_root,
+                  base / "e2e-work",
+                  toolchain_mode="cache",
+                  xcode_archive_path=str(e2e_archive),
+              )
+              assert (app_out / "Contents" / "Info.plist").is_file()
+              assert not e2e_archive.exists(), "provision_xcode must delete cached archive after extract"
+
+              # --- SHA-256 tamper rejection --------------------------------------------------
+              bad_stage = base / "bad-stage"
+              write_component(
+                  bad_stage, "slim", "xcode-slim.tar.zst",
+                  make_tar({"Xcode.app/Contents/Info.plist": b"mock"}), "xcode-slim", tamper=True,
+              )
+              proc, _, _ = run_restore(bad_stage, "xcode-slim")
+              assert proc.returncode != 0, "tampered archive digest must be rejected"
+
+              # --- fail-closed license gate --------------------------------------------------
+              proc, _, _ = run_restore(slim_stage, "xcode-slim", license="false")
+              assert proc.returncode != 0, "accept-apple-license=false must fail closed"
+              assert "apple.com" in (proc.stderr + proc.stdout).lower(), proc.stderr + proc.stdout
+
+              # --- cache miss guidance and soft-miss ------------------------------------------
+              miss_stage = base / "miss-stage"
+              miss_stage.mkdir()
+              proc, _, _ = run_restore(miss_stage, "xcode-slim")
+              assert proc.returncode != 0 and "seed-xcode-cache" in (proc.stderr + proc.stdout)
+              proc, _, out_txt = run_restore(miss_stage, "xcode-slim", fail_on_miss="false")
+              assert proc.returncode == 0 and "false" in out_txt, proc.stderr + proc.stdout
+
+              # --- iphoneos-sdk component + libclang_rt bridging ------------------------------
+              sdk_stage = base / "sdk-stage"
+              write_component(
+                  sdk_stage, "ios-sdk", "iphoneos-sdk.tar.zst",
+                  make_tar({
+                      "iPhoneOS.sdk/SDKSettings.json": b"{}",
+                      "clang-rt/libclang_rt.ios.a": b"!<arch>\n",
+                  }),
+                  "iphoneos-sdk",
+              )
+              osx_rt_dir = base / "osx-runtime"
+              osx_rt_dir.mkdir()
+              osx_rt = osx_rt_dir / "libclang_rt.osx.a"
+              osx_rt.write_bytes(b"!<arch>\n")
+              proc, env_txt, out_txt = run_restore(
+                  sdk_stage, "iphoneos-sdk", extra_env={"APPLE_CLANG_RT_OSX": str(osx_rt)},
+              )
+              assert proc.returncode == 0, proc.stderr + proc.stdout
+              assert "IPHONEOS_SDKROOT" in env_txt and "APPLE_CLANG_RT_IOS" in env_txt, env_txt
+              assert (osx_rt_dir / "libclang_rt.ios.a").is_file(), "ios runtime must be bridged next to the osx runtime"
+              assert not (sdk_stage / "ios-sdk" / "iphoneos-sdk.tar.zst").exists(), "archive must be deleted after extraction"
+
+          print("OK: toolchain-mode cache validation and restore-xcode-cache finalize verified with mock archives")
           PY
 
   xcodebuild-smoke:

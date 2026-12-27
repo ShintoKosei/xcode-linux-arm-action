@@ -53,6 +53,7 @@ def main() -> int:
 
     toolchain_mode = get_input("toolchain-mode", "url")
     xcode_archive_url = get_input("xcode-archive-url", "")
+    xcode_archive_path = get_input("xcode-archive-path", "")
     xcode_archive_sha256 = get_input("xcode-archive-sha256", "")
     xcode_archive_headers = get_input("xcode-archive-headers", "")
     xcfetch_cookies_b64 = get_input("xcfetch-cookies-b64", "")
@@ -95,6 +96,7 @@ def main() -> int:
             toolchain_mode,
             xcode_archive_url=xcode_archive_url,
             xcfetch_cookies_b64=xcfetch_cookies_b64,
+            xcode_archive_path=xcode_archive_path,
             require_credentials=True,
         )
         validate_packaging_options(package_format, signer)
@@ -123,6 +125,7 @@ def main() -> int:
         xcode_archive_headers=xcode_archive_headers,
         xcfetch_cookies_b64=xcfetch_cookies_b64,
         xcode_version=xcode_version,
+        xcode_archive_path=xcode_archive_path,
         ipsw_url=ipsw_url,
         host_workspace=host_workspace,
         cache_ikernel=cache_ikernel,

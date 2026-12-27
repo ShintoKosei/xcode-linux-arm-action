@@ -1,0 +1,110 @@
+name: "Restore Private Xcode Cache"
+author: "ShintoKosei"
+description: "Restore a repository-scoped slim Xcode or iPhoneOS SDK from actions/cache with SHA-256 verification."
+branding:
+  icon: "smartphone"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of the Apple Xcode Software License Agreement."
+    required: false
+    default: "false"
+  component:
+    description: "Cache component to restore: 'xcode-slim' or 'iphoneos-sdk'."
+    required: false
+    default: "xcode-slim"
+  cache-key-prefix:
+    description: "Cache key prefix used by seed-xcode-cache."
+    required: false
+    default: "xcode-linux-arm-v1"
+  xcode-key-suffix:
+    description: "Optional exact '<xcode_version>-<build>' suffix; empty restores the newest seeded entry."
+    required: false
+    default: ""
+  fail-on-cache-miss:
+    description: "Fail with seeding instructions when no cache entry exists (true) or export cache-hit=false (false)."
+    required: false
+    default: "true"
+  staging-dir:
+    description: "Staging directory (workspace-relative); keep identical to the seed value for cache hits."
+    required: false
+    default: ""
+
+outputs:
+  cache-hit:
+    description: "'true' when a verified cache entry was restored."
+    value: ${{ steps.finalize.outputs.cache-hit }}
+  archive-path:
+    description: "Path to the restored xcode-slim.tar.zst (component xcode-slim)."
+    value: ${{ steps.finalize.outputs.archive-path }}
+  ios-sdk-path:
+    description: "Path to the extracted iPhoneOS.sdk (component iphoneos-sdk)."
+    value: ${{ steps.finalize.outputs.ios-sdk-path }}
+  clang-rt-ios-path:
+    description: "Path to libclang_rt.ios.a when present (component iphoneos-sdk)."
+    value: ${{ steps.finalize.outputs.clang-rt-ios-path }}
+  sha256:
+    description: "Verified SHA-256 of the restored archive."
+    value: ${{ steps.finalize.outputs.sha256 }}
+  xcode-version:
+    description: "Xcode version recorded in the cache manifest."
+    value: ${{ steps.finalize.outputs.xcode-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Register unconditional post-job cleanup
+      uses: ShintoKosei/xcode-linux-arm-action/actions/cleanup-hook@v1
+      with:
+        accept-apple-license: ${{ inputs.accept-apple-license }}
+        scrub-paths: ${{ inputs.staging-dir || '.xcode-linux-arm-cache' }}
+
+    - name: Resolve cache coordinates
+      id: coords
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+        PREFIX: ${{ inputs.cache-key-prefix }}
+        SUFFIX: ${{ inputs.xcode-key-suffix }}
+        STAGING: ${{ inputs.staging-dir }}
+      run: |
+        case "$COMPONENT" in
+          xcode-slim) kind="slim" ;;
+          iphoneos-sdk) kind="ios-sdk" ;;
+          *) echo "::error::Unsupported component '$COMPONENT' (use xcode-slim or iphoneos-sdk)"; exit 1 ;;
+        esac
+        staging="${STAGING:-.xcode-linux-arm-cache}"
+        echo "path=${staging}/${kind}" >> "$GITHUB_OUTPUT"
+        echo "key=${PREFIX}-${kind}-${SUFFIX:-latest}" >> "$GITHUB_OUTPUT"
+        if [[ -n "$SUFFIX" ]]; then
+          echo "restore-key=" >> "$GITHUB_OUTPUT"
+        else
+          echo "restore-key=${PREFIX}-${kind}-" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Verify license acceptance
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../..
+        INPUT_ACCEPT-APPLE-LICENSE: ${{ inputs.accept-apple-license }}
+      run: python3 -m src.xcode_cache check-license
+
+    - name: Restore from actions/cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.coords.outputs.path }}
+        key: ${{ steps.coords.outputs.key }}
+        restore-keys: ${{ steps.coords.outputs.restore-key }}
+        fail-on-cache-miss: false
+
+    - name: Verify, extract, and export
+      id: finalize
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../..
+        INPUT_ACCEPT-APPLE-LICENSE: ${{ inputs.accept-apple-license }}
+        INPUT_COMPONENT: ${{ inputs.component }}
+        INPUT_FAIL-ON-CACHE-MISS: ${{ inputs.fail-on-cache-miss }}
+        INPUT_STAGING-DIR: ${{ inputs.staging-dir }}
+      run: python3 -m src.xcode_cache restore-finalize

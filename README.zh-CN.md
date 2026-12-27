@@ -9,7 +9,7 @@
 | 场景需求 | 推荐仓库 | Runner / 宿主机 | 许可证 | 是否需要 Xcode 密钥？ |
 | --- | --- | --- | --- | --- |
 | 原生 macOS 应用（`.app`/`.dmg`/`.pkg`/`.xcframework`）、KMP `iosArm64` `.framework`、Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/macos-cross-action`**](https://github.com/ShintoKosei/macos-cross-action) | `ubuntu-24.04` (`x86_64`) 与 Windows WSL2 | `Apache-2.0` | **不需要** |
-| 无头 `xcodebuild`（SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH）-> `.ipa` 与直传 TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（主 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) 与 ARM64 Linux/WSL2 | `GPL-3.0-only` | **需要**（`url` 或 `xcfetch`） |
+| 无头 `xcodebuild`（SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH）-> `.ipa` 与直传 TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（主 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) 与 ARM64 Linux/WSL2 | `GPL-3.0-only` | **需要**（`cache` — 零存储桶/零密钥、`url` 或 `xcfetch`） |
 | 真实 Apple 系统单测 &amp; 五端截屏/音频/`os_log` E2E（`actions/test-binary` 与 `actions/boot-and-test`） | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（子 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) | `GPL-3.0-only` | **不需要**（Apple CDN IPSW） |
 
 ### 最小快速上手
@@ -20,11 +20,15 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
+      - uses: ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1
+        with:
+          accept-apple-license: "true"
+          component: "xcode-slim"
       - id: ios
         uses: ShintoKosei/xcode-linux-arm-action@v1
         with:
           accept-apple-license: "true"
-          xcode-archive-url: ${{ secrets.XCODE_ARCHIVE_URL }}
+          toolchain-mode: "cache"   # 或 "url"（配合 xcode-archive-url）/ "xcfetch"，详见下方 Xcode 供给说明
           command: |
             xcodebuild -project /work/workspace/MyApp.xcodeproj -scheme MyApp -sdk iphoneos \
               -destination "generic/platform=iOS" -skipMacroValidation -skipPackagePluginValidation \
@@ -45,7 +49,7 @@ jobs:
 | --- | --- |
 | **1. 预检与磁盘清理** | 强校验 `accept-apple-license == "true"` 与 `aarch64`，清理 Runner 预装冗余组件（`dotnet`、`android`、`ghc`、CodeQL）。 |
 | **2. 运行时与 Rootfs 缓存** | 0 秒复用纯 GPL-3.0 `ikernel` + `fwprep`（`cache-ikernel` + `ikernel-cache-dir`，绝不被 `post.mjs` 误删）。支持读写调用方私有 `zstd -T0` rootfs 快照（`rootfs-cache-read-url` / `rootfs-cache-write-url` / `rootfs-cache-headers`），或通过纯标准库 HTTP Range ZIP64 拉取 Apple Restore IPSW。 |
-| **3. 私有 Xcode（仅主 Action）** | 拉取私有 `.tar.zst`（`url`）或 `xcfetch` cookies；自动编译 guest `idroid-dns` -> `fwprep job` -> 无头裁剪 `launchd.plist`。`test-binary` 与 `boot-and-test` 自动跳过。 |
+| **3. 私有 Xcode（仅主 Action）** | 恢复仓库作用域 `actions/cache`（`cache`）、拉取私有 `.tar.zst`（`url`）或使用 `xcfetch` cookies；自动编译 guest `idroid-dns` -> `fwprep job` -> 无头裁剪 `launchd.plist`。`test-binary` 与 `boot-and-test` 自动跳过。 |
 | **4. Linux 宿主机预生成** | `prepare-swiftpm`、`prepare-cocoapods` 与 `prepare-xcodegen`（`2.49.1`）在 Linux ARM64 宿主机原生执行，彻底规避 Neoverse-N2 缺少 `MAP_JIT` APRR（`S3_6_C15_C1_5`）导致的 `SIGILL`。 |
 | **5. 无头执行与 Linux 签名** | `setsid ikernel` 配合 `ext4` 参数（`CODE_SIGNING_ALLOWED=NO`）构建，SHA-256 校验版 `rcodesign 0.29.0`（或 `ldid`）自底向上签名，校验 `MH_MAGIC_64` + `LC_CODE_SIGNATURE`，自动预检 `.ipa`、降序 `llvm-symbolizer`（`21 -> 18`）崩溃符号化并可选直传 TestFlight。 |
 | **6. 兜底清理** | `dist/post.mjs` 强杀残留 `ikernel`/`launchd` 进程组、卸载挂载并彻底抹除 rootfs、Xcode、`.p12`、`.p8`、`.mobileprovision` 与 `cookies.json`。 |
@@ -128,15 +132,56 @@ jobs:
 
 </details>
 
-<details><summary><b>配置私有 Xcode（R2/S3 精简归档或 xcfetch）与 ext4 无头编译参数</b></summary>
+<details><summary><b>配置 Xcode（模式 A cache / 模式 B url / 模式 C xcfetch）与 ext4 无头编译参数</b></summary>
 
-本仓库严禁托管或链接任何 Apple 二进制文件。主 Action 执行 `xcodebuild` 时支持 **模式 A（`toolchain-mode: "url"`，推荐）** 自建私有 R2/S3 `.tar.zst`，或 **模式 B（`toolchain-mode: "xcfetch"`）** 传入 Base64 `cookies.json`（`xcfetch-cookies-b64`，用后即毁）。
+本仓库严禁托管或链接任何 Apple 二进制文件。主 Action 执行 `xcodebuild` 时，请从以下三种调用方自备模式中任选其一提供 Xcode：
+
+| 模式 | `toolchain-mode` | 存储位置 | 需要 Apple ID Cookie？ | 需要外部存储桶？ | 适用场景 |
+| --- | --- | --- | --- | --- | --- |
+| **A（新增，推荐）** | `"cache"` | 你自己仓库作用域的 GitHub `actions/cache`（由 GitHub 托管 macOS Runner 一次性种入） | **否** | **否** | 零密钥配置、冷启动最快 |
+| **B** | `"url"` | 你自有的 S3/R2 预签名 `.tar.zst` 地址（`xcode-archive-url`，可选 `xcode-archive-sha256` / `xcode-archive-headers`） | 否 | 是 | 多个仓库共享同一份归档 |
+| **C** | `"xcfetch"` | 使用你的 Apple ID Cookie 从 Apple 获取（`xcfetch-cookies-b64`，用后即毁） | 是 | 否 | 既无 macOS Runner 也无存储桶 |
+
+**模式 A 三步走**（零存储桶、零 Apple ID Cookie、零 Apple 密钥）：
+
+```yaml
+# 1. 仅需一次：在默认分支上通过 workflow_dispatch 手动触发，运行于 GitHub 托管 macOS Runner：
+seed:
+  runs-on: macos-15
+  steps:
+    - uses: ShintoKosei/xcode-linux-arm-action/actions/seed-xcode-cache@v1
+      with:
+        accept-apple-license: "true"   # 未显式同意即失败；校验 Xcode 的 Apple 签名并瘦身为 arm64
+# 2. Linux ARM64 构建 Job：先恢复精简 Xcode 归档，再以 cache 模式构建。
+build:
+  runs-on: ubuntu-24.04-arm
+  steps:
+    - uses: actions/checkout@v7
+    - uses: ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1
+      with: { accept-apple-license: "true", component: "xcode-slim" }
+    - uses: ShintoKosei/xcode-linux-arm-action@v1
+      with:
+        accept-apple-license: "true"
+        toolchain-mode: "cache"   # 归档路径与 SHA-256 由恢复步骤自动提供
+        command: xcodebuild -project /work/workspace/MyApp.xcodeproj -scheme MyApp -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
+# 3. Linux x86_64 的 KMP/Rust/C 交叉链接 Job：仅恢复约 75–90 MB 的 iphoneos-sdk 独立包。
+link:
+  runs-on: ubuntu-24.04
+  steps:
+    - uses: ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1
+      with: { accept-apple-license: "true", component: "iphoneos-sdk" }   # 导出 IPHONEOS_SDKROOT、APPLE_CLANG_RT_IOS
+```
+
+> **安全与合规边界。** `seed-xcode-cache` 会拒绝 `pull_request` 事件（防止缓存投毒），请仅在默认分支手动触发。缓存始终限定在你自己的仓库作用域内，绝不对外发布、不会附加到 Release（`assets: []`）、也不会跨仓库共享。Xcode 与 Apple SDK 内容仍受 Apple Xcode/SDK 许可协议约束；所有 Action 均强制要求 `accept-apple-license: "true"`，否则立即失败。所有临时归档、解压出的 SDK 与暂存目录都会注册并由 `dist/post.mjs` 无条件擦除（包括在 `ubuntu-24.04` 上单独运行 `restore-xcode-cache` 的场景）。
 
 ```bash
-# 在本机打包精简 .tar.zst（需要编译 .metal 着色器时附加 --include-metal）：
+# 模式 B：在本机打包精简 .tar.zst（需要编译 .metal 着色器时附加 --include-metal）。
+# --thin-arm64 仅对 Xcode 副本中的宿主工具做 lipo 瘦身（绝不触碰 SDK 与 clang 运行时）；
+# --emit-ios-sdk 额外输出供 Linux 交叉链接 Job 使用的独立 iphoneos-sdk.tar.zst。
 bash tools/create-private-xcode-archive.sh \
   --input /Applications/Xcode.app \
-  --output xcode-16.2-slim.tar.zst --include-metal
+  --output xcode-16.2-slim.tar.zst --include-metal --thin-arm64 \
+  --emit-ios-sdk iphoneos-sdk.tar.zst
 # 仅校验目录结构不打包：
 bash tools/create-private-xcode-archive.sh --validate-only /path/to/Xcode.app
 ```
@@ -202,7 +247,9 @@ wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR=
 
 | Action 入口 | 核心 Inputs（默认值） | 核心 Outputs |
 | --- | --- | --- |
-| **`ShintoKosei/xcode-linux-arm-action@v1`**（主 Action） | `accept-apple-license`（`"false"`，**必填 `"true"`**）、`toolchain-mode`（`"url"`\|`"xcfetch"`）、`xcode-archive-url`、`xcode-archive-sha256`、`xcode-archive-headers`、`xcfetch-cookies-b64`、`xcode-version`、`ipsw-url`、`cache-ikernel`（`"true"`）、`ikernel-cache-dir`、`rootfs-cache-read-url`、`rootfs-cache-write-url`、`rootfs-cache-headers`、`free-disk-space`（`"true"`）、`prepare-swiftpm`（`"false"`）、`swiftpm-project-dir`（`"."`）、`prepare-cocoapods`（`"false"`）、`prepare-xcodegen`（`"false"`）、`xcodegen-version`（`"2.49.1"`）、`command`、`timeout-minutes`（`"60"`）、`work-dir`（`"/tmp/idroid-work"`）、`app-path`、`ipa-output-path`、`package-format`（`"ipa"`\|`"tipa"`\|`"deb"`）、`deb-scheme`（`"rootless"`\|`"roothide"`\|`"standard"`）、`signer`（`"rcodesign"`\|`"ldid"`\|`"none"`）、`audit-ipa`（`"true"`）、`dsym-path`、`p12-{base64,file,password}`、`mobileprovision-{base64,file}`、`entitlements-path`、`upload-testflight`（`"false"`）、`asc-{key-id,issuer-id,private-key}` | `root`、`ikernel`、`runner`、`guest-workspace`、`ipa-path` |
+| **`ShintoKosei/xcode-linux-arm-action@v1`**（主 Action） | `accept-apple-license`（`"false"`，**必填 `"true"`**）、`toolchain-mode`（`"url"`\|`"xcfetch"`\|`"cache"`）、`xcode-archive-url`、`xcode-archive-path`（cache 模式；缺省回退 `XCODE_CACHE_ARCHIVE_PATH`）、`xcode-archive-sha256`（缺省回退 `XCODE_CACHE_ARCHIVE_SHA256` / `manifest.json`）、`xcode-archive-headers`、`xcfetch-cookies-b64`、`xcode-version`、`ipsw-url`、`cache-ikernel`（`"true"`）、`ikernel-cache-dir`、`rootfs-cache-read-url`、`rootfs-cache-write-url`、`rootfs-cache-headers`、`free-disk-space`（`"true"`）、`prepare-swiftpm`（`"false"`）、`swiftpm-project-dir`（`"."`）、`prepare-cocoapods`（`"false"`）、`prepare-xcodegen`（`"false"`）、`xcodegen-version`（`"2.49.1"`）、`command`、`timeout-minutes`（`"60"`）、`work-dir`（`"/tmp/idroid-work"`）、`app-path`、`ipa-output-path`、`package-format`（`"ipa"`\|`"tipa"`\|`"deb"`）、`deb-scheme`（`"rootless"`\|`"roothide"`\|`"standard"`）、`signer`（`"rcodesign"`\|`"ldid"`\|`"none"`）、`audit-ipa`（`"true"`）、`dsym-path`、`p12-{base64,file,password}`、`mobileprovision-{base64,file}`、`entitlements-path`、`upload-testflight`（`"false"`）、`asc-{key-id,issuer-id,private-key}` | `root`、`ikernel`、`runner`、`guest-workspace`、`ipa-path` |
+| **`actions/seed-xcode-cache@v1`**（macOS Runner，仅默认分支） | `accept-apple-license`、`xcode-path`、`xcode-version`、`thin-arm64`（`"true"`）、`include-metal`（`"false"`）、`emit-ios-sdk`（`"true"`）、`cache-key-prefix`（`"xcode-linux-arm-v1"`） | `slim-cache-key`、`ios-sdk-cache-key`、`xcode-version`、`xcode-build`、`slim-sha256`、`ios-sdk-sha256` |
+| **`actions/restore-xcode-cache@v1`**（Linux `x86_64` 或 `aarch64`） | `accept-apple-license`、`component`（`"xcode-slim"`\|`"iphoneos-sdk"`）、`cache-key-prefix`、`xcode-key-suffix`、`fail-on-cache-miss`（`"true"`）、`staging-dir` | `cache-hit`、`archive-path`、`ios-sdk-path`、`clang-rt-ios-path`、`sha256`、`xcode-version` |
 | **`actions/test-binary@v1`** | `accept-apple-license`、`binary-path` *（必填）*、`binary-args`、`env-vars`、`dsym-path`、`system`（`"macos"`\|`"ios"`）、`ipsw-url`、`cache-ikernel`、`ikernel-cache-dir`、`rootfs-cache-{read-url,write-url,headers}`、`timeout-minutes`（`"15"`）、`work-dir` | `exit-code`、`log-path`、`symbolicated-summary` |
 | **`actions/boot-and-test@v1`** | `accept-apple-license`、`system`（`"ios"`\|`"ipados"`\|`"watchos"`\|`"tvos"`\|`"macos"`）、`device-model`、`dynamic-island`（`"auto"`\|`"always"`\|`"never"`）、`ipsw-url`、`app-path`、`bundle-id`、`app-groups`、`gpu-record`（`"true"`）、`gps-lat`、`gps-lon`、`clipboard-text`、`ui-script`、`verify-non-silent-audio`（`"false"`）、`audio-rms-threshold`（`"0.002"`）、`dsym-path`、`output-dir`（`"idroid-test-artifacts"`）、`cache-ikernel`、`ikernel-cache-dir`、`rootfs-cache-{read-url,write-url,headers}`、`timeout-minutes`（`"30"`）、`work-dir` | `screenshot-paths`、`audio-path`、`os-log-path`、`crash-detected`、`symbolicated-summary` |
 
@@ -210,4 +257,4 @@ wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR=
 
 ---
 
-**许可与合规**：本仓库采用 [`GPL-3.0-only`](LICENSE) 开源许可（基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later` 与 [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`）。不托管、不分发生态中任何 Apple 二进制文件；设置 `accept-apple-license: "true"` 即表示你已知悉并自行承担 Apple macOS/iOS/Xcode 许可协议合规责任，作业结束时 `dist/post.mjs` 会无条件彻底清除 rootfs、Xcode 与全部签名密钥。
+**许可与合规**：本仓库采用 [`GPL-3.0-only`](LICENSE) 开源许可（基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) `GPL-3.0-or-later` 与 [`indygreg/apple-platform-rs`](https://github.com/indygreg/apple-platform-rs) `MPL-2.0`）。不托管、不分发任何 Apple 二进制文件（Release 始终为 `assets: []`）；设置 `accept-apple-license: "true"` 即表示你已知悉并自行承担 Apple macOS/iOS/Xcode 许可协议合规责任，作业结束时 `dist/post.mjs` 会无条件彻底清除 rootfs、Xcode、恢复的缓存归档、解压出的 SDK 与全部签名密钥。

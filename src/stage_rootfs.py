@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import plistlib
 import shutil
@@ -631,6 +632,65 @@ def _provision_xcode_from_url(
                 pass
 
 
+def _resolve_cache_expected_sha256(archive_path: Path, explicit: str = "") -> str:
+    if explicit.strip():
+        return explicit.strip().lower()
+    env_sha = os.environ.get("XCODE_CACHE_ARCHIVE_SHA256", "").strip()
+    if env_sha:
+        return env_sha.lower()
+    manifest = archive_path.parent / "manifest.json"
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        if isinstance(data, dict):
+            return str(data.get("sha256") or "").strip().lower()
+    return ""
+
+
+def _file_sha256(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest().lower()
+
+
+def _provision_xcode_from_cache(
+    root_dir: Path,
+    work_dir: Path,
+    *,
+    xcode_archive_path: str = "",
+    xcode_archive_sha256: str = "",
+) -> Path:
+    """Extract a slim Xcode archive restored by actions/restore-xcode-cache."""
+    raw = xcode_archive_path.strip() or os.environ.get("XCODE_CACHE_ARCHIVE_PATH", "").strip()
+    archive = Path(raw) if raw else None
+    if archive is None or not archive.is_file():
+        raise FileNotFoundError(
+            "toolchain-mode 'cache': archive not found; run actions/restore-xcode-cache first "
+            f"or pass xcode-archive-path (got {raw or '<unset>'})"
+        )
+    archive_dir = archive.parent
+    expected = _resolve_cache_expected_sha256(archive, xcode_archive_sha256)
+    register_scrub_path(archive_dir, work_dir=work_dir)
+    if expected:
+        actual = _file_sha256(archive)
+        if not hmac.compare_digest(actual, expected):
+            raise RuntimeError(
+                f"SHA-256 mismatch for cached Xcode archive: got {actual}, expected {expected}"
+            )
+    try:
+        return _extract_xcode_tar_zst(archive, root_dir / "Applications")
+    finally:
+        # Free disk immediately: ARM runners have little headroom.
+        try:
+            archive.unlink()
+        except OSError:
+            pass
+
+
 def _provision_xcode_from_xcfetch(
     root_dir: Path,
     work_dir: Path,
@@ -715,18 +775,27 @@ def provision_xcode(
     xcode_archive_headers: str = "",
     xcfetch_cookies_b64: str = "",
     xcode_version: str = "",
+    xcode_archive_path: str = "",
 ) -> Path:
-    """Provision Xcode.app strictly via 'url' or 'xcfetch'."""
+    """Provision Xcode.app strictly via 'url', 'xcfetch', or 'cache'."""
+    xcode_app = root_dir / "Applications" / "Xcode.app"
+    if (xcode_app / "Contents" / "Info.plist").is_file():
+        return xcode_app
     mode = validate_toolchain_mode(
         toolchain_mode,
         xcode_archive_url=xcode_archive_url,
         xcfetch_cookies_b64=xcfetch_cookies_b64,
+        xcode_archive_path=xcode_archive_path,
         require_credentials=True,
     )
-    xcode_app = root_dir / "Applications" / "Xcode.app"
-    if (xcode_app / "Contents" / "Info.plist").is_file():
-        return xcode_app
 
+    if mode == "cache":
+        return _provision_xcode_from_cache(
+            root_dir,
+            work_dir,
+            xcode_archive_path=xcode_archive_path,
+            xcode_archive_sha256=xcode_archive_sha256,
+        )
     if mode == "url":
         return _provision_xcode_from_url(
             root_dir,
@@ -967,6 +1036,7 @@ def stage_environment(
     xcode_archive_headers: str = "",
     xcfetch_cookies_b64: str = "",
     xcode_version: str = "",
+    xcode_archive_path: str = "",
     ipsw_url: str = "",
     host_workspace: str | Path | None = None,
     cache_ikernel: bool = True,
@@ -1030,6 +1100,7 @@ def stage_environment(
         xcode_archive_headers=xcode_archive_headers,
         xcfetch_cookies_b64=xcfetch_cookies_b64,
         xcode_version=xcode_version,
+        xcode_archive_path=xcode_archive_path,
     )
 
     # Strict post-Xcode sequence:

@@ -541,3 +541,66 @@ def test_prepare_xcodegen_default_2_49_1_and_tauri_spec_discovery(
         str(spec_file.resolve()),
     )
     assert calls[-1][1] == str(spec_dir.resolve())
+
+
+def _make_slim_tar(tmp_path: Path) -> Path:
+    import tarfile
+
+    src = tmp_path / "src" / "Xcode.app" / "Contents"
+    src.mkdir(parents=True)
+    (src / "Info.plist").write_text("<plist/>", encoding="utf-8")
+    archive = tmp_path / "cache" / "xcode-slim.tar.zst"
+    archive.parent.mkdir()
+    with tarfile.open(archive, "w") as tf:
+        tf.add(src.parent, arcname="Xcode.app")
+    return archive
+
+
+def test_provision_xcode_from_cache_extracts_and_deletes_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "scrub.json"))
+    monkeypatch.setattr(stage_rootfs.shutil, "which", lambda _n: None)
+    archive = _make_slim_tar(tmp_path)
+    sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (archive.parent / "manifest.json").write_text(json.dumps({"sha256": sha}), encoding="utf-8")
+
+    root = tmp_path / "root"
+    app = stage_rootfs.provision_xcode(
+        root,
+        tmp_path / "work",
+        toolchain_mode="cache",
+        xcode_archive_path=str(archive),
+    )
+    assert (app / "Contents" / "Info.plist").is_file()
+    assert not archive.exists(), "archive must be removed after extraction"
+    scrub = json.loads((tmp_path / "scrub.json").read_text(encoding="utf-8"))
+    assert str(archive.parent) in scrub["scrub_paths"]
+
+
+def test_provision_xcode_from_cache_rejects_tampered_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XCODE_ACTION_SCRUB_MANIFEST", str(tmp_path / "scrub.json"))
+    archive = _make_slim_tar(tmp_path)
+    monkeypatch.setenv("XCODE_CACHE_ARCHIVE_SHA256", "0" * 64)
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        stage_rootfs.provision_xcode(
+            tmp_path / "root",
+            tmp_path / "work",
+            toolchain_mode="cache",
+            xcode_archive_path=str(archive),
+        )
+    assert archive.exists()
+
+
+def test_provision_xcode_from_cache_uses_env_path_and_missing_guides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("XCODE_CACHE_ARCHIVE_PATH", raising=False)
+    with pytest.raises(ValueError, match="restore-xcode-cache"):
+        stage_rootfs.provision_xcode(
+            tmp_path / "root", tmp_path / "work", toolchain_mode="cache"
+        )

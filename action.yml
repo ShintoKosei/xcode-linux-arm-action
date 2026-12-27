@@ -11,11 +11,15 @@ inputs:
     required: false
     default: "false"
   toolchain-mode:
-    description: "Xcode provisioning mode: 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies via xcfetch + unxip)."
+    description: "Xcode provisioning mode: 'url' (private archive URL), 'xcfetch' (Apple ID session cookies via xcfetch + unxip), or 'cache' (archive restored by actions/restore-xcode-cache)."
     required: false
     default: "url"
   xcode-archive-url:
     description: "URL to a private slim Xcode .tar.zst archive (required when toolchain-mode is 'url')."
+    required: false
+    default: ""
+  xcode-archive-path:
+    description: "Local slim Xcode .tar.zst path when toolchain-mode is 'cache'; empty falls back to env XCODE_CACHE_ARCHIVE_PATH (SHA-256 falls back to XCODE_CACHE_ARCHIVE_SHA256 or the sibling manifest.json)."
     required: false
     default: ""
   xcode-archive-sha256:

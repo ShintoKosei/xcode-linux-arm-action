@@ -201,3 +201,18 @@ def test_run_guest_command_enforces_timeout_on_silent_sleeping_process(
         boot_launchd=False,
     )
     assert rc == 124
+
+
+def test_toolchain_mode_cache_requires_existing_archive(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("XCODE_CACHE_ARCHIVE_PATH", raising=False)
+    with pytest.raises(ValueError, match="restore-xcode-cache"):
+        preflight.validate_toolchain_mode("cache", xcode_archive_path="")
+    with pytest.raises(ValueError, match="restore-xcode-cache"):
+        preflight.validate_toolchain_mode("cache", xcode_archive_path=str(tmp_path / "missing.tar.zst"))
+
+    archive = tmp_path / "xcode-slim.tar.zst"
+    archive.write_bytes(b"x")
+    assert preflight.validate_toolchain_mode("cache", xcode_archive_path=str(archive)) == "cache"
+
+    monkeypatch.setenv("XCODE_CACHE_ARCHIVE_PATH", str(archive))
+    assert preflight.validate_toolchain_mode("cache", xcode_archive_path="") == "cache"

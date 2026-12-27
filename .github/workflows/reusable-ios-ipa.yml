@@ -9,7 +9,7 @@ on:
         required: true
         default: false
       toolchain-mode:
-        description: "Xcode provisioning mode: 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies)."
+        description: "Xcode provisioning mode: 'cache' (repository actions/cache seeded by seed-xcode-cache; zero buckets/secrets), 'url' (private archive URL) or 'xcfetch' (Apple ID session cookies)."
         type: string
         required: false
         default: "url"
@@ -18,6 +18,11 @@ on:
         type: string
         required: false
         default: ""
+      xcode-cache-key-prefix:
+        description: "cache-key-prefix used by seed-xcode-cache / restore-xcode-cache when toolchain-mode is 'cache'."
+        type: string
+        required: false
+        default: "xcode-linux-arm-v1"
       ipsw-url:
         description: "Optional override URL for Apple's official macOS Restore .ipsw."
         type: string
@@ -256,6 +261,14 @@ jobs:
           ref: ${{ steps.prep.outputs.action_ref }}
           path: .github/_xcode-linux-arm-action
           persist-credentials: false
+
+      - name: Restore slim Xcode archive from repository actions/cache (toolchain-mode cache)
+        if: ${{ inputs.toolchain-mode == 'cache' }}
+        uses: ./.github/_xcode-linux-arm-action/actions/restore-xcode-cache
+        with:
+          accept-apple-license: ${{ inputs.accept-apple-license }}
+          component: "xcode-slim"
+          cache-key-prefix: ${{ inputs.xcode-cache-key-prefix }}
 
       - name: Build iOS app inside iDroid and sign/package on Linux
         id: xcode

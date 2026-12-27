@@ -17,7 +17,7 @@ from typing import Iterable
 APPLE_XCODE_SLA_URL = "https://www.apple.com/legal/sla/docs/xcode.pdf"
 APPLE_MACOS_SLA_URL = "https://www.apple.com/legal/sla/"
 
-ALLOWED_TOOLCHAIN_MODES = ("url", "xcfetch")
+ALLOWED_TOOLCHAIN_MODES = ("url", "xcfetch", "cache")
 ALLOWED_PACKAGE_FORMATS = ("ipa", "tipa", "deb")
 ALLOWED_SIGNERS = ("rcodesign", "ldid", "none")
 ALLOWED_DEB_SCHEMES = ("rootless", "roothide", "standard")
@@ -262,9 +262,10 @@ def validate_toolchain_mode(
     *,
     xcode_archive_url: str | None = None,
     xcfetch_cookies_b64: str | None = None,
+    xcode_archive_path: str | None = None,
     require_credentials: bool = True,
 ) -> str:
-    """Allow ONLY 'url' or 'xcfetch' and verify mode-specific required inputs."""
+    """Allow ONLY 'url', 'xcfetch', or 'cache' and verify mode-specific required inputs."""
     resolved_mode = (
         get_input("toolchain-mode", "url") if mode is None else mode.strip()
     ).lower()
@@ -275,7 +276,22 @@ def validate_toolchain_mode(
         )
 
     if require_credentials:
-        if resolved_mode == "url":
+        if resolved_mode == "cache":
+            raw_path = (
+                get_input("xcode-archive-path", "")
+                if xcode_archive_path is None
+                else xcode_archive_path.strip()
+            )
+            resolved_path = raw_path or os.environ.get("XCODE_CACHE_ARCHIVE_PATH", "").strip()
+            if not resolved_path or not Path(resolved_path).is_file():
+                raise ValueError(
+                    "toolchain-mode 'cache' requires a local slim Xcode archive: run "
+                    "ShintoKosei/xcode-linux-arm-action/actions/restore-xcode-cache@v1 first "
+                    "(after running the seed-xcode-cache workflow once on the default branch), "
+                    "or pass 'xcode-archive-path' explicitly. "
+                    f"Archive not found: {resolved_path or '<unset>'}"
+                )
+        elif resolved_mode == "url":
             url = (
                 get_input("xcode-archive-url", "")
                 if xcode_archive_url is None

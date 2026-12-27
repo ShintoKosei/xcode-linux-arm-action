@@ -275,6 +275,11 @@ function main() {
   for (const manifest of manifestCandidates) {
     loadManifest(manifest, state);
   }
+  // Companion cross-compile manifest (read-only: never deleted here) so staged Xcode caches
+  // registered by xcode_cache.py are scrubbed even if only that manifest was advertised.
+  if (process.env.MACOS_CROSS_SCRUB_MANIFEST) {
+    loadManifest(process.env.MACOS_CROSS_SCRUB_MANIFEST, state);
+  }
 
   // Also inspect per-work-dir runtime state manifest before wiping work-dir.
   for (const wd of Array.from(state.workDirs)) {

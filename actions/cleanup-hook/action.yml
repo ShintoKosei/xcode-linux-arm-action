@@ -1,0 +1,21 @@
+name: "Xcode Cache Cleanup Hook"
+author: "ShintoKosei"
+description: "Registers unconditional post-job removal of staged Xcode archives and SDK directories on any runner."
+branding:
+  icon: "trash-2"
+  color: "purple"
+
+inputs:
+  accept-apple-license:
+    description: "Must be set to 'true' to confirm acceptance of the Apple Xcode Software License Agreement."
+    required: false
+    default: "false"
+  scrub-paths:
+    description: "Optional newline-separated extra paths to remove in the post step."
+    required: false
+    default: ""
+
+runs:
+  using: "node24"
+  main: "../../dist/register-cleanup-main.mjs"
+  post: "../../dist/post.mjs"

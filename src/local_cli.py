@@ -139,8 +139,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_stage.add_argument("--system", default="macos", choices=("ios", "ipados", "watchos", "tvos", "macos"))
     p_stage.add_argument("--device-model", default="")
     p_stage.add_argument("--ipsw-url", default="")
-    p_stage.add_argument("--toolchain-mode", default="", choices=("", "url", "xcfetch"))
+    p_stage.add_argument("--toolchain-mode", default="", choices=("", "url", "xcfetch", "cache"))
     p_stage.add_argument("--xcode-archive-url", default="")
+    p_stage.add_argument("--xcode-archive-path", default="")
     p_stage.add_argument("--xcode-archive-sha256", default="")
     p_stage.add_argument("--xcode-archive-headers", default="")
     p_stage.add_argument("--xcfetch-cookies-b64", default="")
@@ -267,6 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 work_dir=validated_work_dir,
                 toolchain_mode=args.toolchain_mode,
                 xcode_archive_url=args.xcode_archive_url,
+                xcode_archive_path=args.xcode_archive_path,
                 xcode_archive_sha256=args.xcode_archive_sha256,
                 xcode_archive_headers=args.xcode_archive_headers,
                 xcfetch_cookies_b64=args.xcfetch_cookies_b64,
