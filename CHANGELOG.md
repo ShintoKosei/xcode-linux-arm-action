@@ -2,6 +2,26 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.3.0] - 2026-12-28
+
+### English
+
+Adds **zero-Xcode in-process UI & accessibility tree probe dylib injection** and **direct `.ipa` / `.tipa` / `.app.zip` hot-testing** without modifying application source code.
+
+#### Added
+- **In-Process UI Tree Probe (`src/guest_uitree_probe.c` -> `idroid-uitree-probe.dylib`)**: Zero-Xcode C/ObjC runtime probe exporting live guest UI and accessibility hierarchies to power `wait-text`, `tap-text`, `assert-text`, and `dump-ui` inside headless Apple guests.
+- **Pure-Python Mach-O `LC_LOAD_WEAK_DYLIB` Injector (`src/runtime_testing.py`)**: Adds `inject_macho_load_weak_dylib()` and `compile_and_inject_guest_uitree_probe()` preserving `LC_CODE_SIGNATURE` as the final load command for clean `rcodesign` re-signing, with `DYLD_INSERT_LIBRARIES` fallback when header padding is full.
+- **`inject-ui-probe` Input & Root `.app.zip` Extraction (`actions/boot-and-test/action.yml`, `src/runtime_testing.py`)**: Exposes `inject-ui-probe` (default `true`) and extends archive extraction to support `.tipa` and root `<App>.app/` `.app.zip` bundles alongside `Payload/<App>.app/`.
+
+### 简体中文
+
+新增**零 Xcode、零改代码的进程内 UI 与无障碍树实时探针注入**，以及**成品 `.ipa` / `.tipa` / `.app.zip` 直接热测**能力。
+
+#### 新增
+- **进程内 UI 树实时探针（`src/guest_uitree_probe.c` -> `idroid-uitree-probe.dylib`）**：零 Xcode 交叉编译的 C/ObjC 动态库，在无头 Guest 内实时导出界面与无障碍树，直接驱动 `wait-text`、`tap-text`、`assert-text` 与 `dump-ui`。
+- **纯 Python Mach-O `LC_LOAD_WEAK_DYLIB` 注入器（`src/runtime_testing.py`）**：新增 `inject_macho_load_weak_dylib()` 与 `compile_and_inject_guest_uitree_probe()`，严格保持 `LC_CODE_SIGNATURE` 位于最后一个 Load Command 以确保 `rcodesign` 无损重签，头空间不足时自动回退至 `DYLD_INSERT_LIBRARIES`。
+- **`inject-ui-probe` 开关与直解 `<App>.app/` 归档（`actions/boot-and-test/action.yml`、`src/runtime_testing.py`）**：新增 `inject-ui-probe` 输入（默认 `true`），并支持直接解包测试 `.tipa` 与不含 `Payload/` 前缀的 `.app.zip` 包。
+
 ## [v1.2.0] - 2026-12-28
 
 ### English

@@ -220,6 +220,8 @@ exports:
       - _memmove
       - _memset
       - _mkdir
+      - _pthread_create
+      - _pthread_detach
       - _rename
       - _sleep
       - _snprintf
@@ -247,9 +249,12 @@ compatibility-version: 1.0.0
 exports:
   - targets: [ arm64-ios, arm64-tvos, arm64-macos ]
     symbols:
+      - _class_addMethod
+      - _objc_allocateClassPair
       - _objc_autoreleasePoolPop
       - _objc_autoreleasePoolPush
       - _objc_getClass
+      - _objc_registerClassPair
       - _objc_msgSend
       - _sel_registerName
 ...
@@ -1427,9 +1432,17 @@ def _extract_app_bundle(app_or_ipa: Path, dest_parent: Path) -> Path:
                 }
             )
             if not app_prefixes:
-                raise ValueError(f"Archive '{app_or_ipa}' does not contain Payload/<App>.app/")
+                app_prefixes = sorted(
+                    {
+                        name[: name.index(".app/") + 5]
+                        for name in zf.namelist()
+                        if ".app/" in name and not name.startswith("__MACOSX/")
+                    }
+                )
+            if not app_prefixes:
+                raise ValueError(f"Archive '{app_or_ipa}' does not contain Payload/<App>.app/ or <App>.app/")
             prefix = app_prefixes[0]
-            app_name = prefix.split("/")[1]
+            app_name = Path(prefix.rstrip("/")).name
             target = dest_parent / app_name
             if target.exists():
                 shutil.rmtree(target)
@@ -1626,6 +1639,196 @@ def _compile_and_install_guest_boot_helper(
         shutil.rmtree(build_dir, ignore_errors=True)
 
 
+UITREE_PROBE_DYLIB_NAME = "idroid-uitree-probe.dylib"
+UITREE_PROBE_INSTALL_NAME = f"@executable_path/{UITREE_PROBE_DYLIB_NAME}"
+_LC_SEGMENT_64 = 0x19
+_LC_CODE_SIGNATURE = 0x1D
+_LC_LOAD_DYLIB = 0x0C
+_LC_LOAD_WEAK_DYLIB = 0x80000018
+
+
+def inject_macho_load_weak_dylib(
+    macho_path: Path,
+    install_name: str = UITREE_PROBE_INSTALL_NAME,
+) -> bool:
+    """Inject `LC_LOAD_WEAK_DYLIB` into a 64-bit Mach-O executable before `LC_CODE_SIGNATURE`.
+
+    Preserves `LC_CODE_SIGNATURE` as the final load command so `rcodesign sign` re-signs cleanly.
+    Returns True if injected (or already present), False if header padding is insufficient.
+    """
+    raw = bytearray(macho_path.read_bytes())
+    if len(raw) < 32:
+        return False
+    magic, _cpu, _sub, filetype, ncmds, sizeofcmds, _flags, _res = struct.unpack_from("<IIIIIIII", raw, 0)
+    if magic != 0xFEEDFACF or filetype != 2:  # 64-bit little-endian MH_EXECUTE
+        return False
+    if 32 + sizeofcmds > len(raw):
+        return False
+
+    name_bytes = install_name.encode("utf-8") + b"\x00"
+    new_cmdsize = (24 + len(name_bytes) + 7) & ~7
+    padded_name = name_bytes.ljust(new_cmdsize - 24, b"\x00")
+    new_cmd_blob = struct.pack("<IIIIII", _LC_LOAD_WEAK_DYLIB, new_cmdsize, 24, 2, 0x00010000, 0x00010000) + padded_name
+
+    min_sec_off = len(raw)
+    codesig_off: int | None = None
+    codesig_size = 0
+    pos = 32
+    for _ in range(ncmds):
+        if pos + 8 > 32 + sizeofcmds:
+            return False
+        cmd, cmdsize = struct.unpack_from("<II", raw, pos)
+        if cmdsize < 8 or pos + cmdsize > 32 + sizeofcmds:
+            return False
+        if cmd in (_LC_LOAD_DYLIB, _LC_LOAD_WEAK_DYLIB) and cmdsize >= 24:
+            str_off = struct.unpack_from("<I", raw, pos + 8)[0]
+            if str_off < cmdsize:
+                existing = bytes(raw[pos + str_off : pos + cmdsize]).split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
+                if existing == install_name:
+                    return True
+        elif cmd == _LC_SEGMENT_64 and cmdsize >= 72:
+            segname = bytes(raw[pos + 8 : pos + 24]).split(b"\x00", 1)[0]
+            nsects = struct.unpack_from("<I", raw, pos + 64)[0]
+            for s_idx in range(nsects):
+                s_pos = pos + 72 + s_idx * 80
+                if s_pos + 80 <= pos + cmdsize:
+                    sec_fileoff = struct.unpack_from("<I", raw, s_pos + 48)[0]
+                    sec_size = struct.unpack_from("<Q", raw, s_pos + 40)[0]
+                    if sec_fileoff > 0 and sec_size > 0 and segname != b"__PAGEZERO":
+                        if sec_fileoff < min_sec_off:
+                            min_sec_off = sec_fileoff
+        elif cmd == _LC_CODE_SIGNATURE:
+            codesig_off = pos
+            codesig_size = cmdsize
+        pos += cmdsize
+
+    end_of_cmds = 32 + sizeofcmds
+    if end_of_cmds + new_cmdsize > min_sec_off:
+        return False
+
+    # Check that padding region [end_of_cmds : end_of_cmds + new_cmdsize] is zeroed
+    if any(b != 0 for b in raw[end_of_cmds : end_of_cmds + new_cmdsize]):
+        return False
+
+    if codesig_off is not None and codesig_off + codesig_size == end_of_cmds:
+        cs_blob = bytes(raw[codesig_off : codesig_off + codesig_size])
+        raw[codesig_off : codesig_off + new_cmdsize] = new_cmd_blob
+        raw[codesig_off + new_cmdsize : codesig_off + new_cmdsize + codesig_size] = cs_blob
+    else:
+        raw[end_of_cmds : end_of_cmds + new_cmdsize] = new_cmd_blob
+
+    struct.pack_into("<II", raw, 16, ncmds + 1, sizeofcmds + new_cmdsize)
+    macho_path.write_bytes(bytes(raw))
+    return True
+
+
+def compile_and_inject_guest_uitree_probe(
+    staged_app_dir: Path,
+    work_dir: Path,
+    *,
+    system: str = "ios",
+) -> dict[str, Any]:
+    """Cross-compile `src/guest_uitree_probe.c` -> `idroid-uitree-probe.dylib` and inject into staged `.app`."""
+    probe_c = REPO_ROOT / "src" / "guest_uitree_probe.c"
+    if not probe_c.is_file():
+        raise FileNotFoundError(f"Missing guest UI tree probe source: {probe_c}")
+
+    info = _read_app_info_plist(staged_app_dir)
+    exec_name = str(info.get("CFBundleExecutable") or staged_app_dir.stem).strip()
+    is_macos_bundle = (staged_app_dir / "Contents" / "MacOS").is_dir()
+    if is_macos_bundle:
+        exe_dir = staged_app_dir / "Contents" / "MacOS"
+    else:
+        exe_dir = staged_app_dir
+    exe_path = exe_dir / exec_name
+
+    clang_bin, lld_bin = _ensure_clang_and_lld()
+    build_dir = Path(tempfile.mkdtemp(prefix="idroid-uiprobe-"))
+    register_scrub_path(build_dir, work_dir=work_dir)
+    try:
+        stub_dir = build_dir / "sysroot"
+        usr_lib = stub_dir / "usr" / "lib"
+        usr_lib.mkdir(parents=True, exist_ok=True)
+        for base_dir in (stub_dir, usr_lib):
+            (base_dir / "libSystem.B.tbd").write_text(_LIBSYSTEM_TBD, encoding="utf-8")
+            (base_dir / "libobjc.A.tbd").write_text(_LIBOBJC_TBD, encoding="utf-8")
+
+        sys_key = system.strip().lower()
+        if sys_key == "tvos":
+            target_triple = "arm64-apple-tvos16.0"
+            platform_args = ["-platform_version", "tvos", "16.0", "18.0"]
+        elif sys_key == "macos":
+            target_triple = "arm64-apple-macos14.0"
+            platform_args = ["-platform_version", "macos", "14.0", "15.0"]
+        else:
+            target_triple = "arm64-apple-ios16.0"
+            platform_args = ["-platform_version", "ios", "16.0", "18.0"]
+
+        obj_file = build_dir / "guest_uitree_probe.o"
+        out_dylib = exe_dir / UITREE_PROBE_DYLIB_NAME
+        exe_dir.mkdir(parents=True, exist_ok=True)
+
+        subprocess.run(
+            [
+                clang_bin,
+                f"--target={target_triple}",
+                "-nostdinc",
+                "-fno-stack-protector",
+                "-fPIC",
+                "-O2",
+                "-c",
+                str(probe_c),
+                "-o",
+                str(obj_file),
+            ],
+            check=True,
+        )
+        lld_prefix = (
+            [lld_bin]
+            if "ld64" in Path(lld_bin).name.lower()
+            else [lld_bin, "-flavor", "darwin"]
+        )
+        subprocess.run(
+            [
+                *lld_prefix,
+                "-dylib",
+                "-arch",
+                "arm64",
+                *platform_args,
+                "-install_name",
+                UITREE_PROBE_INSTALL_NAME,
+                "-syslibroot",
+                str(stub_dir),
+                f"-L{stub_dir}",
+                "-lSystem.B",
+                "-lobjc.A",
+                "-o",
+                str(out_dylib),
+                str(obj_file),
+            ],
+            check=True,
+        )
+        try:
+            os.chmod(out_dylib, 0o755)
+        except OSError:
+            pass
+
+        rcodesign_bin = ensure_rcodesign(work_dir)
+        subprocess.run([str(rcodesign_bin), "sign", str(out_dylib)], check=True)
+
+        lc_injected = False
+        if exe_path.is_file():
+            lc_injected = inject_macho_load_weak_dylib(exe_path, UITREE_PROBE_INSTALL_NAME)
+
+        return {
+            "probe_dylib_host": str(out_dylib),
+            "lc_injected": lc_injected,
+            "executable_path": str(exe_path),
+        }
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
 def _sign_staged_app_for_boot(
     staged_app_dir: Path,
     work_dir: Path,
@@ -1691,6 +1894,12 @@ def _sign_staged_app_for_boot(
     tmp_ent_dir = Path(tempfile.mkdtemp(prefix="idroid-app-ent-"))
     register_scrub_path(tmp_ent_dir, work_dir=work_dir)
     try:
+        # 0. Sign any root or Contents/MacOS helper/probe *.dylib before signing bundle.
+        for root_dylib in sorted(staged_app_dir.glob("*.dylib")) + sorted((staged_app_dir / "Contents" / "MacOS").glob("*.dylib")):
+            if not root_dylib.is_symlink() and root_dylib.is_file():
+                _safe_chmod(root_dylib, 0o755)
+                subprocess.run([str(rcodesign_bin), "sign", str(root_dylib)], check=True)
+
         # 1. Sign nested Frameworks/*.dylib (deepest first).
         if frameworks_dir.is_dir():
             dylibs = sorted(
@@ -1757,6 +1966,7 @@ def stage_boot_guest_plan(
     gps_lon: str = "",
     clipboard_text: str = "",
     compile_helper: bool | None = None,
+    inject_ui_probe: bool | None = None,
 ) -> dict[str, Any]:
     """Stage app bundle, boot-plan.env, clipboard, and optional idroid-installd helper in root_dir."""
     sys_key = system.strip().lower()
@@ -1764,7 +1974,7 @@ def stage_boot_guest_plan(
     idroid_var_dir.mkdir(parents=True, exist_ok=True)
 
     # Clear stale readiness markers and diagnostic logs from any previous boot in this rootfs.
-    for stale_name in ("boot-ready", "home-ready", "install-diag.log"):
+    for stale_name in ("boot-ready", "home-ready", "install-diag.log", "ui-tree.json"):
         stale = idroid_var_dir / stale_name
         if stale.exists():
             try:
@@ -1777,6 +1987,8 @@ def stage_boot_guest_plan(
     staged_app_guest = ""
     app_name = ""
     skipped_watchos_ios_app = False
+    probe_dylib_guest = ""
+    probe_lc_injected = False
 
     if app_path.strip():
         app_src = Path(app_path.strip()).resolve()
@@ -1829,6 +2041,22 @@ def stage_boot_guest_plan(
                     os.chmod(staged_app_host / exec_name, 0o755)
                 except OSError:
                     pass
+            should_probe = (
+                inject_ui_probe
+                if inject_ui_probe is not None
+                else (_is_posix_host() and sys_key in ("ios", "ipados", "tvos", "macos") and (root_dir / "System" / "Library" / "xpc" / "launchd.plist").is_file())
+            )
+            if should_probe:
+                probe_res = compile_and_inject_guest_uitree_probe(
+                    staged_app_host,
+                    work_dir,
+                    system=sys_key,
+                )
+                probe_lc_injected = bool(probe_res["lc_injected"])
+                if sys_key == "macos":
+                    probe_dylib_guest = f"{staged_app_guest}/Contents/MacOS/{UITREE_PROBE_DYLIB_NAME}"
+                else:
+                    probe_dylib_guest = f"{staged_app_guest}/{UITREE_PROBE_DYLIB_NAME}"
             _sign_staged_app_for_boot(
                 staged_app_host,
                 work_dir,
@@ -1845,6 +2073,7 @@ def stage_boot_guest_plan(
         f"GPS_LAT={gps_lat.strip()}",
         f"GPS_LON={gps_lon.strip()}",
         f"CLIPBOARD_TEXT={clipboard_text.replace(chr(10), ' ').replace(chr(13), ' ')}",
+        f"UI_PROBE_DYLIB={probe_dylib_guest}",
     ]
     boot_plan_path = idroid_var_dir / "boot-plan.env"
     boot_plan_path.write_text("\n".join(plan_lines) + "\n", encoding="utf-8", newline="\n")
@@ -1864,6 +2093,8 @@ def stage_boot_guest_plan(
         extra_env["IDROID_GPS_LAT"] = gps_lat.strip()
     if gps_lon.strip():
         extra_env["IDROID_GPS_LON"] = gps_lon.strip()
+    if probe_dylib_guest and not probe_lc_injected:
+        extra_env["DYLD_INSERT_LIBRARIES"] = probe_dylib_guest
 
     should_compile = (
         compile_helper
@@ -1897,6 +2128,8 @@ def stage_boot_guest_plan(
         "extra_env": extra_env,
         "helper_installed": helper_installed,
         "skipped_watchos_ios_app": skipped_watchos_ios_app,
+        "ui_probe_dylib_guest": probe_dylib_guest,
+        "ui_probe_lc_injected": probe_lc_injected,
     }
 
 
@@ -1992,6 +2225,7 @@ def run_boot_and_test(
     gps_lat: str = "",
     gps_lon: str = "",
     clipboard_text: str = "",
+    inject_ui_probe: bool = True,
     ui_script: str = "",
     verify_non_blank_screen: bool = False,
     blank_screen_max_dominant: float = 0.985,
@@ -2057,6 +2291,7 @@ def run_boot_and_test(
         gps_lon=gps_lon,
         clipboard_text=clipboard_text,
         compile_helper=None if is_real_boot else False,
+        inject_ui_probe=inject_ui_probe if is_real_boot else False,
     )
 
     if gpu_record:
@@ -2427,6 +2662,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         gps_lat=get_input("gps-lat", ""),
         gps_lon=get_input("gps-lon", ""),
         clipboard_text=get_input("clipboard-text", ""),
+        inject_ui_probe=get_bool_input("inject-ui-probe", default=True),
         ui_script=get_input("ui-script", ""),
         verify_non_blank_screen=get_bool_input("verify-non-blank-screen", default=False),
         blank_screen_max_dominant=float(get_input("blank-screen-max-dominant", "0.985")),

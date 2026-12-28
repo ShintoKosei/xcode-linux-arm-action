@@ -28,9 +28,9 @@
 
 | 场景需求 | 推荐仓库 | Runner / 宿主机 | 许可证 | 是否需要 Xcode 密钥？ |
 | --- | --- | --- | --- | --- |
-| 原生 macOS 应用（`.app`/`.dmg`/`.pkg`/`.xcframework`）、零 Xcode iOS `.ipa`/`.tipa`、KMP `iosArm64`、Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | `ubuntu-24.04` (`x86_64`) 与 Windows WSL2 | `Apache-2.0` | **不需要** |
+| 零 Xcode 五端编译（`macOS`/`iOS`/`watchOS`/`tvOS`/`visionOS`）、Swift 100% 宏与 **SwiftData `@Model`/`@Query`** + Swift 6 **`Testing`**、纯 Python **Storyboard/XIB/CoreData/Metal/CoreML/Intents/`Assets.car`/`.appex`**、`UDZO` `.dmg`/`.ipa` 与免钥匙串 ASC 证书签发 | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | Linux、WSL2、**纯原生 Windows (`--native`)** 与 **Android Termux** | `Apache-2.0` | **不需要** |
 | 无头 `xcodebuild`（SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH）-> `.ipa` 与直传 TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（主 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) 与 ARM64 Linux/WSL2 | `GPL-3.0-only` | **需要**（推荐 `url`，亦支持 `xcfetch` 或兜底 `cache`） |
-| 真实 Apple 系统单测 &amp; 五端截屏/音频/`os_log` E2E（`actions/test-binary` 与 `actions/boot-and-test`） | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（子 Action `@v1`） | `ubuntu-24.04-arm` (`aarch64`) | `GPL-3.0-only` | **不需要**（Apple CDN IPSW） |
+| 真实 Apple 系统单测（`nano-rootfs`）、**成品 `.ipa`/`.tipa` 零改代码进程内 UI 树实时探针**（`idroid-uitree-probe.dylib` `LC_LOAD_WEAK_DYLIB` 自动注入驱动 `wait-text`/`tap-text`/`assert-text`）、防黑屏与像素回归比对（`assert-non-blank`/`assert-shot`）及 `dyld_shared_cache` `.tbd` v4 提桩 | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action)（子 Action `@v1`） | `ubuntu-24.04-arm`、ARM64 WSL2 与 **Rooted Android 16 Termux** | `GPL-3.0-only` | **不需要**（Apple CDN IPSW） |
 
 ---
 

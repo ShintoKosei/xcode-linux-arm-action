@@ -31,7 +31,7 @@ inputs:
     required: false
     default: "true"
   app-path:
-    description: "Optional path to an .ipa archive or .app bundle to install and launch inside the guest OS."
+    description: "Optional path to an .ipa, .tipa, .app.zip archive, or .app bundle to stage and launch inside the guest OS."
     required: false
     default: ""
   bundle-id:
@@ -58,6 +58,10 @@ inputs:
     description: "Optional clipboard text injected via panel.py before running ui-script."
     required: false
     default: ""
+  inject-ui-probe:
+    description: "Auto-compile and inject zero-Xcode in-process UI tree exporter dylib for wait-text/tap-text/assert-text."
+    required: false
+    default: "true"
   ui-script:
     description: "Declarative UI actions: tap, swipe, hold, key, crown, wait, shot, listen, assert-non-blank, assert-shot, wait-text, tap-text, assert-text, type, open-url, dump-ui."
     required: false
