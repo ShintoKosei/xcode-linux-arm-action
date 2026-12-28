@@ -38,6 +38,8 @@ HOST_CA_CANDIDATES = (
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/cert.pem",
+    "/data/data/com.termux/files/usr/etc/tls/cert.pem",
+    "/data/data/com.termux/files/usr/etc/ssl/cert.pem",
 )
 PROXY_ENV_KEYS = (
     "HTTP_PROXY",
@@ -256,7 +258,9 @@ def restore_private_rootfs_cache(
             )
         elif tarfile.is_tarfile(tmp_archive):
             with tarfile.open(tmp_archive, "r:*") as tf:
-                tf.extractall(path=root_dir, filter="data")
+                from src.xcode_cache import safe_tar_extractall
+
+                safe_tar_extractall(tf, root_dir)
         else:
             raise RuntimeError(f"Private rootfs cache archive from {read_url} is not a valid tar/zstd stream")
 
@@ -421,7 +425,13 @@ def sync_host_certificates_and_network(
         if candidate.is_file():
             ca_src = candidate
     else:
-        for candidate_str in HOST_CA_CANDIDATES:
+        termux_prefix = os.environ.get("PREFIX", "").strip()
+        dyn_candidates = (
+            [f"{termux_prefix}/etc/tls/cert.pem", f"{termux_prefix}/etc/ssl/cert.pem"]
+            if termux_prefix
+            else []
+        )
+        for candidate_str in [*dyn_candidates, *HOST_CA_CANDIDATES]:
             candidate = Path(candidate_str)
             if candidate.is_file():
                 ca_src = candidate
@@ -579,7 +589,9 @@ def _extract_xcode_tar_zst(archive_path: Path, apps_dir: Path) -> Path:
             if names and all(n.startswith("Contents/") or n == "Contents" for n in names):
                 xcode_app.mkdir(parents=True, exist_ok=True)
                 extract_dir = xcode_app
-            tf.extractall(path=extract_dir, filter="data")
+            from src.xcode_cache import safe_tar_extractall
+
+            safe_tar_extractall(tf, extract_dir)
     else:
         raise RuntimeError(
             "Unable to extract Xcode .tar.zst archive: 'zstd' and 'tar' must be installed on PATH."

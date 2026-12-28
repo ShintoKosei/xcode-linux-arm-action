@@ -631,6 +631,52 @@ jobs:
           print("OK: stage-ios-sdk dedicated + streaming zstd verification passed")
           PY
 
+      - name: Verify v1.2.0 Visual Regression CLI, Guest Boot Helper IPC & Zero-Secret dyld_shared_cache TBD v4
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+          import tempfile
+
+          repo = pathlib.Path.cwd()
+          sys.path.insert(0, str(repo))
+          from src.visual_regression import encode_rgba_png
+          from tests.test_v120_visual_ipsw_termux import (
+              _build_synthetic_dyld_shared_cache,
+              _render_ui_scene_rgba,
+          )
+
+          with tempfile.TemporaryDirectory(prefix="v120-ci-") as td:
+              base = pathlib.Path(td)
+              p_base = base / "base.png"
+              p_act = base / "act.png"
+              p_diff = base / "diff.png"
+              p_base.write_bytes(encode_rgba_png(64, 64, _render_ui_scene_rgba(64, 64)))
+              p_act.write_bytes(encode_rgba_png(64, 64, _render_ui_scene_rgba(64, 64, accent_shift=4)))
+              r1 = subprocess.run(
+                  ["./bin/xcode-linux-arm", "visual-diff", str(p_act), "--baseline", str(p_base), "--diff-out", str(p_diff)],
+                  cwd=repo, capture_output=True, text=True, check=True,
+              )
+              payload = json.loads(r1.stdout)
+              assert payload["non_blank"]["passed"] is True
+              assert payload["diff"]["passed"] is True
+
+              cache_bin = base / "dyld_shared_cache_arm64e"
+              _build_synthetic_dyld_shared_cache(cache_bin)
+              sdk_out = base / "iPhoneOS.sdk"
+              r2 = subprocess.run(
+                  ["./bin/xcode-linux-arm", "extract-ipsw-tbd", "--dyld-cache", str(cache_bin), "--sdk-out", str(sdk_out), "--framework", "ARKit"],
+                  cwd=repo, capture_output=True, text=True, check=True,
+              )
+              assert (sdk_out / "System/Library/Frameworks/ARKit.framework/ARKit.tbd").is_file()
+              assert (sdk_out / "SDKSettings.json").is_file()
+              print("OK: v1.2.0 visual-diff + extract-ipsw-tbd CLI verified")
+          PY
+
   xcodebuild-smoke:
     name: Headless xcodebuild Smoke Test (SwiftUI -> Signed IPA)
     runs-on: ubuntu-24.04-arm

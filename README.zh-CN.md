@@ -7,6 +7,7 @@
 在 GitHub 托管的免费 **`ubuntu-24.04-arm` (`aarch64`)** Runner 上，基于 [`tiann/iDroid`](https://github.com/tiann/iDroid) 与 [`rcodesign`](https://github.com/indygreg/apple-platform-rs) 直接无头运行 `xcodebuild`、在真实五大 Apple 系统（**iOS、iPadOS、watchOS、tvOS、macOS**）执行单测与截屏/音频 E2E、自动完成上架前 `.ipa` 预检与崩溃符号化，并在 Linux 原生签名打包 `.ipa` / `.tipa` / Rootless `.deb` 与直传 TestFlight——**零 macOS 硬件**、**零苹果文件再分发**、`dist/post.mjs` 强制擦除所有临时文件与密钥。若需在 `ubuntu-24.04` (`x86_64`) 上零 Xcode 极速交叉编译 macOS `.dmg`/`.pkg` 与 iOS `.ipa`/`.tipa`，请配合姊妹仓 [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action)（生产实证：[`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix) 迁移至 `ubuntu-24.04` 构建后，签名 macOS `.dmg` 从 **`67.41 MiB`** 降至 **`10.89 MiB`** 且 macOS Runner 消耗归零）。
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ShintoKosei/xcode-linux-arm-action/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Marketplace](https://img.shields.io/badge/Marketplace-xcode--linux--arm--action-7C3AED?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/xcode-headless-ios-builder-on-arm64-linux-idroid)
 [![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?display_name=tag&include_prereleases&sort=semver&logo=github&logoColor=white&label=Release)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?logo=gnu&logoColor=white)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux-E95420?logo=ubuntu&logoColor=white)](#快速上手)
@@ -83,7 +84,8 @@ jobs:
 
 | 框架生态 | 完整工作流模板 | 宿主机预准备 / 双 Job 接力方案 |
 | --- | --- | --- |
-| **SwiftUI / 原生 iOS** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | 单 Job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
+| **零密钥全栈 SwiftUI 构建 + iOS 27.2.1 视觉验收** | [`examples/zero-secret-fullstack-swiftui-e2e.yml`](examples/zero-secret-fullstack-swiftui-e2e.yml) | Job 1 `apple-cross-action` Swift 100% 直出 `.ipa` -> Job 2 `boot-and-test@v1` 黑白屏防挂死与截屏断言 |
+| **SwiftUI / 原生 iOS (`xcodebuild`)** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | 单 Job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
 | **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04`（`stage-ios-sdk@v1` + `apple-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`）-> Job 2 `iDroid` `.ipa` |
 | **Flutter iOS** | [`examples/flutter-ios-relay.yml`](examples/flutter-ios-relay.yml) | Job 1 Linux `flutter build bundle` -> Job 2 `iDroid` `Runner.app` -> `rcodesign` `.ipa` |
 | **Flutter macOS 桌面端** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/package@v1` `.dmg` |

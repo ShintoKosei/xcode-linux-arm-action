@@ -324,6 +324,8 @@ def stage_ios_sdk(
     xcode_archive_url: str = "",
     xcode_archive_sha256: str = "",
     archive_headers: str = "",
+    dyld_cache_path: str = "",
+    frameworks: str = "",
     stage_dir: str | Path = "",
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
@@ -331,11 +333,11 @@ def stage_ios_sdk(
     env = os.environ if environ is None else environ
     sdk_url = ios_sdk_archive_url.strip()
     xcode_url = xcode_archive_url.strip()
-    if not sdk_url and not xcode_url:
+    dyld_cache = dyld_cache_path.strip()
+    if not sdk_url and not xcode_url and not dyld_cache:
         raise StageIosSdkError(
-            "Provide either 'ios-sdk-archive-url' (recommended ~75-90 MB archive from "
-            "create-private-xcode-archive.sh --emit-ios-sdk) or 'xcode-archive-url' "
-            "(streaming selective extraction fallback)."
+            "Provide 'ios-sdk-archive-url' (~75-90 MB archive), 'xcode-archive-url' "
+            "(streaming selective extraction), or 'dyld-cache-path' (zero-secret .tbd v4 extraction)."
         )
 
     headers = parse_headers_input(archive_headers) if archive_headers.strip() else {}
@@ -366,13 +368,23 @@ def stage_ios_sdk(
                     tmp_archive.unlink()
                 except OSError:
                     pass
-    else:
+    elif xcode_url:
         digest = _stream_extract_from_xcode_url(
             xcode_url,
             target_dir,
             headers=headers,
             expected_sha256=xcode_archive_sha256,
         )
+    else:
+        from src.ipsw_tbd_extractor import stage_sdk_tbds_from_dyld_cache
+
+        fw_list = [f.strip() for f in frameworks.replace(",", "\n").splitlines() if f.strip()]
+        stage_sdk_tbds_from_dyld_cache(
+            dyld_cache,
+            target_dir / "iPhoneOS.sdk",
+            frameworks=fw_list,
+        )
+        digest = hashlib.sha256(Path(dyld_cache).read_bytes()[:65536]).hexdigest()
 
     sdk_path = target_dir / "iPhoneOS.sdk"
     if not ((sdk_path / "SDKSettings.json").is_file() or (sdk_path / "SDKSettings.plist").is_file()):
@@ -416,6 +428,8 @@ def main() -> int:
             xcode_archive_url=get_input("xcode-archive-url", ""),
             xcode_archive_sha256=get_input("xcode-archive-sha256", ""),
             archive_headers=get_input("archive-headers", ""),
+            dyld_cache_path=get_input("dyld-cache-path", ""),
+            frameworks=get_input("frameworks", ""),
         )
         return 0
     except (StageIosSdkError, ValueError) as exc:

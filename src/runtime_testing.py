@@ -228,6 +228,7 @@ exports:
       - _strlen
       - _strncmp
       - _strtod
+      - _unlink
       - _usleep
       - ___error
       - ___stack_chk_fail
@@ -512,7 +513,9 @@ def restore_rootfs_cache(
             )
         elif tarfile.is_tarfile(tmp_archive):
             with tarfile.open(tmp_archive, "r:*") as tf:
-                tf.extractall(path=root_dir, filter="data")
+                from src.xcode_cache import safe_tar_extractall
+
+                safe_tar_extractall(tf, root_dir)
         elif shutil.which("zstd") and shutil.which("tar"):
             subprocess.run(
                 ["tar", "--use-compress-program=zstd", "-xf", str(tmp_archive), "-C", str(root_dir)],
@@ -689,6 +692,35 @@ def _download_ota_aea_file(url: str, dest: Path) -> Path:
         raise
 
 
+_NANO_ROOTFS_PRUNE_RELPATHS: tuple[str, ...] = (
+    "System/Library/PreinstalledAssetsV2",
+    "System/Library/AssetsV2",
+    "System/Library/Audio",
+    "System/Library/Desktop Pictures",
+    "System/Library/Screen Savers",
+    "System/Library/Speech",
+    "Library/Wallpaper",
+    "Library/Audio",
+)
+
+
+def prune_nano_rootfs(root_dir: Path) -> list[str]:
+    """Prune bulky non-CLI media/wallpaper/asset directories for fast `test-binary` Nano-Rootfs runs."""
+    removed: list[str] = []
+    for rel in _NANO_ROOTFS_PRUNE_RELPATHS:
+        cand = root_dir / rel
+        if cand.exists() or cand.is_symlink():
+            if cand.is_dir() and not cand.is_symlink():
+                shutil.rmtree(cand, ignore_errors=True)
+            else:
+                try:
+                    cand.unlink()
+                except OSError:
+                    pass
+            removed.append(rel)
+    return removed
+
+
 def stage_runtime_rootfs(
     *,
     work_dir: str | Path,
@@ -701,6 +733,7 @@ def stage_runtime_rootfs(
     rootfs_cache_write_url: str = "",
     rootfs_cache_headers: str = "",
     prune_windowserver: bool = True,
+    nano_rootfs: bool = False,
 ) -> RuntimeEnvironment:
     """Stage minimal Apple runtime rootfs via HTTP Range IPSW or OTA .aea (NO Xcode needed)."""
     sys_key, model, profile = get_system_profile(system, device_model)
@@ -788,6 +821,10 @@ def stage_runtime_rootfs(
             )
 
     proxy_env = sync_host_certificates_and_network(root_dir)
+    if nano_rootfs:
+        pruned_nano = prune_nano_rootfs(root_dir)
+        if pruned_nano:
+            print(f"[runtime_testing] Nano-Rootfs pruned {len(pruned_nano)} non-CLI directories", flush=True)
     if prune_windowserver and profile.get("headless_prune_windowserver"):
         prune_headless_launchd_plist(root_dir)
 
@@ -926,6 +963,7 @@ def run_test_binary(
     rootfs_cache_write_url: str = "",
     rootfs_cache_headers: str = "",
     free_disk_space: bool = True,
+    nano_rootfs: bool = False,
     timeout_minutes: float = 15.0,
     work_dir: str | Path = "/tmp/idroid-work",
     summary_path: str | Path | None = None,
@@ -963,6 +1001,7 @@ def run_test_binary(
         rootfs_cache_write_url=rootfs_cache_write_url,
         rootfs_cache_headers=rootfs_cache_headers,
         prune_windowserver=True,
+        nano_rootfs=nano_rootfs,
     )
 
     guest_bin_host = env.root_dir / "private" / "tmp" / "test-bin"
@@ -1098,10 +1137,42 @@ def parse_ui_script(script: str) -> list[UiAction]:
                 )
             if float(args[0]) <= 0:
                 raise ValueError(f"ui-script line {line_no}: 'listen' duration must be > 0")
+        elif cmd == "assert-non-blank":
+            if len(args) not in (1, 2):
+                raise ValueError(
+                    f"ui-script line {line_no}: 'assert-non-blank' requires 1 or 2 args (NAME.png [MAX_DOMINANT_RATIO])"
+                )
+            if len(args) == 2:
+                ratio = float(args[1])
+                if not (0.0 < ratio <= 1.0):
+                    raise ValueError(f"ui-script line {line_no}: MAX_DOMINANT_RATIO must be in (0, 1]")
+        elif cmd == "assert-shot":
+            if len(args) not in (2, 3):
+                raise ValueError(
+                    f"ui-script line {line_no}: 'assert-shot' requires 2 or 3 args (ACTUAL.png BASELINE.png [MAX_DIFF_RATIO])"
+                )
+            if len(args) == 3:
+                diff_r = float(args[2])
+                if not (0.0 <= diff_r <= 1.0):
+                    raise ValueError(f"ui-script line {line_no}: MAX_DIFF_RATIO must be in [0, 1]")
+        elif cmd == "wait-text":
+            if len(args) not in (1, 2):
+                raise ValueError(
+                    f"ui-script line {line_no}: 'wait-text' requires 1 or 2 args (TEXT [TIMEOUT_SEC])"
+                )
+            if len(args) == 2 and float(args[1]) <= 0:
+                raise ValueError(f"ui-script line {line_no}: 'wait-text' timeout must be > 0")
+        elif cmd in ("tap-text", "assert-text", "type", "open-url"):
+            if len(args) != 1 or not args[0].strip():
+                raise ValueError(f"ui-script line {line_no}: '{cmd}' requires 1 non-empty argument")
+        elif cmd == "dump-ui":
+            if len(args) > 1:
+                raise ValueError(f"ui-script line {line_no}: 'dump-ui' accepts at most 1 arg ([OUT.json])")
         else:
             raise ValueError(
                 f"ui-script line {line_no}: unsupported command '{cmd}'. "
-                "Allowed: tap, swipe, hold, key, crown, wait, shot, listen."
+                "Allowed: tap, swipe, hold, key, crown, wait, shot, listen, "
+                "assert-non-blank, assert-shot, wait-text, tap-text, assert-text, type, open-url, dump-ui."
             )
 
         actions.append(UiAction(kind=cmd, args=tuple(args), line_number=line_no))
@@ -1427,6 +1498,11 @@ def _ensure_clang_and_lld() -> tuple[str, str]:
             ],
             check=True,
         )
+        clang = _find_llvm_tool_descending("clang")
+        lld = _find_llvm_tool_descending("ld64.lld") or _find_llvm_tool_descending("lld")
+
+    if (not clang or not lld) and _is_posix_host() and shutil.which("pkg") and os.environ.get("PREFIX", ""):
+        subprocess.run(["pkg", "install", "-y", "clang", "lld"], check=False)
         clang = _find_llvm_tool_descending("clang")
         lld = _find_llvm_tool_descending("ld64.lld") or _find_llvm_tool_descending("lld")
 
@@ -1917,6 +1993,8 @@ def run_boot_and_test(
     gps_lon: str = "",
     clipboard_text: str = "",
     ui_script: str = "",
+    verify_non_blank_screen: bool = False,
+    blank_screen_max_dominant: float = 0.985,
     verify_non_silent_audio: bool = False,
     audio_rms_threshold: float = 0.002,
     dsym_path: str = "",
@@ -2023,6 +2101,8 @@ def run_boot_and_test(
 
     screenshot_paths: list[str] = []
     audio_paths: list[str] = []
+    visual_checks: list[dict[str, Any]] = []
+    visual_failed = False
     deadline = time.monotonic() + max(5.0, float(timeout_minutes) * 60.0)
     panel_env = build_panel_env(panel_port)
 
@@ -2057,6 +2137,14 @@ def run_boot_and_test(
                     timeout=min(30.0, max(5.0, deadline - time.monotonic())),
                 )
 
+        from src.visual_regression import (
+            compare_png_visual_diff,
+            expand_type_text_to_keys,
+            load_guest_ui_tree,
+            resolve_ui_tree_element_center,
+            verify_non_blank_png,
+        )
+
         for action in actions:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -2064,6 +2152,109 @@ def run_boot_and_test(
             if action.kind == "wait":
                 time.sleep(min(float(action.args[0]), remaining))
                 continue
+            if action.kind == "type":
+                for key_tok in expand_type_text_to_keys(action.args[0]):
+                    key_cmd = build_panel_command(
+                        panel_script,
+                        UiAction(kind="key", args=(key_tok,), line_number=action.line_number),
+                        out_dir,
+                        logical_size=logical_size,
+                        scale=scale,
+                    )
+                    subprocess.run(key_cmd, env=panel_env, check=True, timeout=max(2.0, deadline - time.monotonic()))
+                continue
+            if action.kind == "open-url":
+                req_dir = env.root_dir / "private" / "var" / "idroid"
+                req_dir.mkdir(parents=True, exist_ok=True)
+                tmp_req = req_dir / "cmd-request.env.part"
+                tmp_req.write_text(f"OPEN_URL={action.args[0]}\n", encoding="utf-8")
+                tmp_req.replace(req_dir / "cmd-request.env")
+                time.sleep(min(0.4, remaining))
+                continue
+            if action.kind == "dump-ui":
+                out_name = Path(action.args[0]).name if action.args else "ui-tree.json"
+                tree_obj = load_guest_ui_tree(env.root_dir) or {"windows": []}
+                (out_dir / out_name).write_text(json.dumps(tree_obj, indent=2) + "\n", encoding="utf-8")
+                continue
+            if action.kind in ("wait-text", "assert-text", "tap-text"):
+                query_str = action.args[0]
+                wait_limit = float(action.args[1]) if (action.kind == "wait-text" and len(action.args) == 2) else (
+                    10.0 if action.kind == "wait-text" else 0.0
+                )
+                poll_end = time.monotonic() + min(wait_limit, remaining)
+                hit_elem = None
+                while True:
+                    tree_obj = load_guest_ui_tree(env.root_dir)
+                    if tree_obj is not None:
+                        hit_elem = resolve_ui_tree_element_center(tree_obj, query_str)
+                    if hit_elem is not None or time.monotonic() >= poll_end:
+                        break
+                    time.sleep(0.25)
+                if hit_elem is None:
+                    visual_failed = True
+                    visual_checks.append(
+                        {"kind": action.kind, "query": query_str, "passed": False, "error": f"UI text {query_str!r} not found"}
+                    )
+                    continue
+                visual_checks.append({"kind": action.kind, "query": query_str, "passed": True, "center": [hit_elem[0], hit_elem[1]]})
+                if action.kind == "tap-text":
+                    tap_cmd = build_panel_command(
+                        panel_script,
+                        UiAction(kind="tap", args=(str(hit_elem[0]), str(hit_elem[1])), line_number=action.line_number),
+                        out_dir,
+                        logical_size=logical_size,
+                        scale=scale,
+                    )
+                    subprocess.run(tap_cmd, env=panel_env, check=True, timeout=max(2.0, deadline - time.monotonic()))
+                continue
+            if action.kind == "assert-non-blank":
+                shot_file = out_dir / Path(action.args[0]).name
+                if not shot_file.is_file():
+                    shot_cmd = build_panel_command(
+                        panel_script,
+                        UiAction(kind="shot", args=(shot_file.name,), line_number=action.line_number),
+                        out_dir,
+                        logical_size=logical_size,
+                        scale=scale,
+                    )
+                    subprocess.run(shot_cmd, env=panel_env, check=True, timeout=remaining)
+                    screenshot_paths.append(str(shot_file))
+                max_dom = float(action.args[1]) if len(action.args) == 2 else blank_screen_max_dominant
+                nb_res = verify_non_blank_png(shot_file, max_dominant_ratio=max_dom)
+                nb_res["kind"] = "assert-non-blank"
+                visual_checks.append(nb_res)
+                if not nb_res["passed"]:
+                    visual_failed = True
+                continue
+            if action.kind == "assert-shot":
+                act_file = out_dir / Path(action.args[0]).name
+                if not act_file.is_file():
+                    shot_cmd = build_panel_command(
+                        panel_script,
+                        UiAction(kind="shot", args=(act_file.name,), line_number=action.line_number),
+                        out_dir,
+                        logical_size=logical_size,
+                        scale=scale,
+                    )
+                    subprocess.run(shot_cmd, env=panel_env, check=True, timeout=remaining)
+                    screenshot_paths.append(str(act_file))
+                base_file = Path(action.args[1])
+                if not base_file.is_absolute() and not base_file.is_file():
+                    base_file = out_dir / base_file.name
+                max_diff = float(action.args[2]) if len(action.args) == 3 else 0.02
+                diff_png = out_dir / f"{act_file.stem}-diff.png"
+                diff_res = compare_png_visual_diff(
+                    act_file,
+                    base_file,
+                    max_diff_ratio=max_diff,
+                    diff_out_path=diff_png,
+                )
+                diff_res["kind"] = "assert-shot"
+                visual_checks.append(diff_res)
+                if not diff_res["passed"]:
+                    visual_failed = True
+                continue
+
             panel_cmd = build_panel_command(
                 panel_script,
                 action,
@@ -2124,6 +2315,26 @@ def run_boot_and_test(
             audio_check = verify_wav_non_silent(latest_audio, threshold=audio_rms_threshold)
             audio_failed = not audio_check["passed"]
 
+    if verify_non_blank_screen:
+        from src.visual_regression import verify_non_blank_png
+
+        latest_shot = screenshot_paths[-1] if screenshot_paths else ""
+        if not latest_shot or not Path(latest_shot).is_file():
+            visual_failed = True
+            visual_checks.append(
+                {
+                    "kind": "verify-non-blank-screen",
+                    "passed": False,
+                    "error": "verify-non-blank-screen is true, but no PNG screenshot was captured via 'shot'",
+                }
+            )
+        else:
+            nb_auto = verify_non_blank_png(latest_shot, max_dominant_ratio=blank_screen_max_dominant)
+            nb_auto["kind"] = "verify-non-blank-screen"
+            visual_checks.append(nb_auto)
+            if not nb_auto["passed"]:
+                visual_failed = True
+
     exit_code = 0
     if crash_detected:
         sys.stderr.write("[boot-and-test] ERROR: Guest application crash detected.\n")
@@ -2131,6 +2342,11 @@ def run_boot_and_test(
     if audio_failed:
         sys.stderr.write(
             f"[boot-and-test] ERROR: Audio non-silence check failed: {audio_check}\n"
+        )
+        exit_code = 1
+    if visual_failed:
+        sys.stderr.write(
+            f"[boot-and-test] ERROR: Visual health / regression check failed: {visual_checks}\n"
         )
         exit_code = 1
 
@@ -2144,6 +2360,7 @@ def run_boot_and_test(
         "crash_detected": crash_detected,
         "symbolicated_summary": symbolicated_summary,
         "audio_check": audio_check,
+        "visual_checks": visual_checks,
         "boot_plan": plan,
     }
 
@@ -2156,7 +2373,7 @@ def _enforce_arm64_runtime_host() -> None:
             "ARM64 Apple binaries directly without CPU emulation.\n"
             "  - In GitHub Actions: set `runs-on: ubuntu-24.04-arm`\n"
             "  - On x86_64 hosts: use `ShintoKosei/apple-cross-action` (`apple-cross`) to cross-compile,\n"
-            "    and dispatch real Apple OS testing via `macos-cross remote-test` onto free `ubuntu-24.04-arm` runners.\n"
+            "    and dispatch real Apple OS testing via `apple-cross remote-test` onto free `ubuntu-24.04-arm` runners.\n"
         )
         raise SystemExit(1)
 
@@ -2189,6 +2406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rootfs_cache_write_url=get_input("rootfs-cache-write-url", ""),
             rootfs_cache_headers=get_input("rootfs-cache-headers", ""),
             free_disk_space=get_bool_input("free-disk-space", default=True),
+            nano_rootfs=get_bool_input("nano-rootfs", default=False),
             timeout_minutes=float(get_input("timeout-minutes", "15")),
             work_dir=get_input("work-dir", "/tmp/idroid-work"),
         )
@@ -2210,6 +2428,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         gps_lon=get_input("gps-lon", ""),
         clipboard_text=get_input("clipboard-text", ""),
         ui_script=get_input("ui-script", ""),
+        verify_non_blank_screen=get_bool_input("verify-non-blank-screen", default=False),
+        blank_screen_max_dominant=float(get_input("blank-screen-max-dominant", "0.985")),
         verify_non_silent_audio=get_bool_input("verify-non-silent-audio", default=False),
         audio_rms_threshold=float(get_input("audio-rms-threshold", "0.002")),
         dsym_path=get_input("dsym-path", ""),
@@ -2228,6 +2448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     set_github_output("os-log-path", str(result["os_log_path"]))
     set_github_output("crash-detected", "true" if result["crash_detected"] else "false")
     set_github_output("symbolicated-summary", str(result["symbolicated_summary"]))
+    set_github_output("visual-checks-json", json.dumps(result["visual_checks"]))
     return int(result["exit_code"])
 
 

@@ -50,6 +50,7 @@ extern size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream);
 extern int fclose(FILE *stream);
 extern int mkdir(const char *path, mode_t mode);
 extern int rename(const char *oldpath, const char *newpath);
+extern int unlink(const char *path);
 extern int access(const char *path, int amode);
 extern int chmod(const char *path, mode_t mode);
 extern int *__error(void);
@@ -63,6 +64,7 @@ extern int snprintf(char *str, size_t size, const char *fmt, ...);
 
 typedef id (*msg_id_fn)(id, SEL);
 typedef id (*msg_id_cstr_fn)(id, SEL, const char *);
+typedef id (*msg_id_id_fn_compat)(id, SEL, id);
 typedef id (*msg_id_id_bool_ptr_ptr_fn)(id, SEL, id, BOOL, BOOL *, id *);
 typedef BOOL (*msg_bool_sel_fn)(id, SEL, SEL);
 typedef BOOL (*msg_bool_id_fn)(id, SEL, id);
@@ -672,11 +674,69 @@ int main(void) {
         usleep(1500000);
     }
 
-    /* Step 6: Signal readiness atomically and keep daemon resident. */
+    /* Step 6: Signal readiness atomically and service live host automation requests. */
     diag_log("step6: writing boot-ready");
     write_atomic_file("/private/var/idroid/boot-ready", "ok\n");
+    Class cls_nsurl = objc_getClass("NSURL");
+    SEL sel_url_str = sel_registerName("URLWithString:");
+    SEL sel_open_url = sel_registerName("openURL:");
     for (;;) {
-        sleep(3600);
+        if (access("/private/var/idroid/cmd-request.env", F_OK) == 0) {
+            void *pool = objc_autoreleasePoolPush();
+            FILE *cfp = fopen("/private/var/idroid/cmd-request.env", "rb");
+            char req_url[1024];
+            char req_clip[1024];
+            req_url[0] = '\0';
+            req_clip[0] = '\0';
+            if (cfp) {
+                while (fgets(g_line, (int)sizeof(g_line), cfp) != NULL) {
+                    trim_crlf(g_line);
+                    char *eq = strchr(g_line, '=');
+                    if (!eq) {
+                        continue;
+                    }
+                    *eq = '\0';
+                    if (strcmp(g_line, "OPEN_URL") == 0) {
+                        copy_str(req_url, sizeof(req_url), eq + 1);
+                    } else if (strcmp(g_line, "CLIPBOARD_TEXT") == 0) {
+                        copy_str(req_clip, sizeof(req_clip), eq + 1);
+                    }
+                }
+                fclose(cfp);
+            }
+            unlink("/private/var/idroid/cmd-request.env");
+            BOOL url_ok = NO;
+            if (req_url[0] != '\0' && ws && cls_nsurl) {
+                id ns_u_str = make_nsstring(req_url);
+                id ns_u = ns_u_str ? ((msg_id_id_fn_compat)objc_msgSend)((id)cls_nsurl, sel_url_str, ns_u_str) : NULL;
+                if (ns_u && ((msg_bool_sel_fn)objc_msgSend)(ws, sel_responds, sel_open_url)) {
+                    url_ok = ((msg_bool_id_fn)objc_msgSend)(ws, sel_open_url, ns_u);
+                }
+            }
+            if (req_clip[0] != '\0') {
+                write_atomic_file("/private/var/mobile/Library/Caches/idroid-clipboard.txt", req_clip);
+            }
+            if (sbs_frontmost) {
+                id f_obj = sbs_frontmost();
+                if (f_obj) {
+                    const char *fc = ((msg_cstr_fn)objc_msgSend)(f_obj, sel_utf8);
+                    copy_str(g_frontmost_buf, sizeof(g_frontmost_buf), fc);
+                    if (cf_release) {
+                        cf_release(f_obj);
+                    }
+                }
+            }
+            snprintf(
+                g_diag_buf,
+                sizeof(g_diag_buf),
+                "{\"ok\":true,\"url_opened\":%s,\"frontmost\":\"%s\"}\n",
+                url_ok ? "true" : "false",
+                g_frontmost_buf[0] ? g_frontmost_buf : ""
+            );
+            write_atomic_file("/private/var/idroid/cmd-response.json", g_diag_buf);
+            objc_autoreleasePoolPop(pool);
+        }
+        usleep(250000);
     }
     return 0;
 }

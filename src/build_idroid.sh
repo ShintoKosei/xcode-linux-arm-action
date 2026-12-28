@@ -69,9 +69,16 @@ if [[ -z "$OUT_DIR" ]]; then
 fi
 
 HOST_ARCH="$(uname -m)"
-if [[ "$HOST_ARCH" != "aarch64" ]]; then
-  echo "ERROR: src/build_idroid.sh requires an aarch64 Linux host (ubuntu-24.04-arm), got '$HOST_ARCH'." >&2
+if [[ "$HOST_ARCH" != "aarch64" && "$HOST_ARCH" != "arm64" ]]; then
+  echo "ERROR: src/build_idroid.sh requires an aarch64 Linux or Android Termux host, got '$HOST_ARCH'." >&2
   exit 1
+fi
+IS_TERMUX=0
+if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *"com.termux"* ]]; then
+  IS_TERMUX=1
+  if [[ -z "${SSL_CERT_FILE:-}" && -f "${PREFIX}/etc/tls/cert.pem" ]]; then
+    export SSL_CERT_FILE="${PREFIX}/etc/tls/cert.pem"
+  fi
 fi
 
 run_sudo() {
@@ -86,6 +93,25 @@ run_sudo() {
 
 install_apt_deps() {
   if [[ "$NO_APT" -eq 1 ]]; then
+    return 0
+  fi
+  if [[ "$IS_TERMUX" -eq 1 ]]; then
+    if command -v pkg >/dev/null 2>&1; then
+      local tpkgs=()
+      command -v clang >/dev/null 2>&1 || tpkgs+=(clang)
+      command -v cmake >/dev/null 2>&1 || tpkgs+=(cmake)
+      command -v ninja >/dev/null 2>&1 || tpkgs+=(ninja)
+      command -v git >/dev/null 2>&1 || tpkgs+=(git)
+      command -v curl >/dev/null 2>&1 || tpkgs+=(curl)
+      command -v patch >/dev/null 2>&1 || tpkgs+=(patch)
+      if [[ ! -f "${PREFIX}/etc/tls/cert.pem" ]]; then
+        tpkgs+=(ca-certificates)
+      fi
+      if [[ "${#tpkgs[@]}" -gt 0 ]]; then
+        echo "[build_idroid] Installing Termux build dependencies: ${tpkgs[*]}"
+        pkg install -y "${tpkgs[@]}"
+      fi
+    fi
     return 0
   fi
   if ! command -v apt-get >/dev/null 2>&1; then
@@ -225,9 +251,15 @@ checkout_upstream "$SRC_DIR"
 
 CXX_BIN="g++"
 CC_BIN="gcc"
-if command -v g++-14 >/dev/null 2>&1 && command -v gcc-14 >/dev/null 2>&1; then
+if [[ "$IS_TERMUX" -eq 1 ]] && command -v clang++ >/dev/null 2>&1; then
+  CXX_BIN="clang++"
+  CC_BIN="clang"
+elif command -v g++-14 >/dev/null 2>&1 && command -v gcc-14 >/dev/null 2>&1; then
   CXX_BIN="g++-14"
   CC_BIN="gcc-14"
+elif ! command -v g++ >/dev/null 2>&1 && command -v clang++ >/dev/null 2>&1; then
+  CXX_BIN="clang++"
+  CC_BIN="clang"
 fi
 
 echo "[build_idroid] Building ikernel with $CXX_BIN (CMake + Ninja, RelWithDebInfo, static ARM64 ELF)"

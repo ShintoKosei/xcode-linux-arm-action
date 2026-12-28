@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# Local ARM64 Linux & WSL2 CLI launcher for xcode-linux-arm-action.
+# Local ARM64 Linux, Windows-on-ARM WSL2 & Rooted Android Termux CLI launcher for xcode-linux-arm-action.
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -12,5 +12,14 @@ done
 SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
 
+if [[ -z "${SSL_CERT_FILE:-}" && -n "${PREFIX:-}" && -f "${PREFIX}/etc/tls/cert.pem" ]]; then
+  export SSL_CERT_FILE="${PREFIX}/etc/tls/cert.pem"
+fi
+
+PYTHON_BIN="${XCODE_LINUX_ARM_PYTHON:-python3}"
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+fi
+
 export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m src.local_cli "$@"
+exec "$PYTHON_BIN" -m src.local_cli "$@"

@@ -29,12 +29,12 @@ function Show-CompanionSignposting {
     Write-Host "iDroid runs unmodified ARM64 Apple binaries natively without CPU emulation and requires"
     Write-Host "Windows on ARM (Snapdragon X Elite ARM64 WSL2) or an aarch64 Linux host."
     Write-Host ""
-    Write-Host "Companion Ecosystem Signposting (Recommended on x86_64 Windows):" -ForegroundColor Cyan
-    Write-Host "  1. Fast native x86_64 cross-compilation for macOS (.app/.dmg/.pkg/.xcframework/KMP/Rust/Go/C++/Meson):"
-    Write-Host "     -> ShintoKosei/apple-cross-action (apple-cross / bin/apple-cross.ps1)"
+    Write-Host "Apple Toolchain Alternative Signposting (Recommended on x86_64 Windows):" -ForegroundColor Cyan
+    Write-Host "  1. Zero-Mac 5-OS cross-compilation & Swift 100% macros (Pure Native Windows --native or WSL2):"
+    Write-Host "     -> ShintoKosei/apple-cross-action (apple-cross / bin/apple-cross.ps1 --native)"
     Write-Host "        https://github.com/ShintoKosei/apple-cross-action"
-    Write-Host "  2. Run real Apple OS runtime tests, screenshots, and .wav audio E2E from x86_64 Windows:"
-    Write-Host "     -> Use 'macos-cross remote-test' to dispatch onto free GitHub Actions 'ubuntu-24.04-arm'"
+    Write-Host "  2. Run real Apple OS runtime tests, visual diffs, and .wav audio E2E from x86_64 Windows:"
+    Write-Host "     -> Use 'apple-cross remote-test' to dispatch onto free GitHub Actions 'ubuntu-24.04-arm'"
     Write-Host "        runners powered by ShintoKosei/xcode-linux-arm-action and download artifacts locally!"
 }
 
@@ -111,7 +111,7 @@ $IsArm64 = ($HostArch -eq "arm64" -or $HostArch -eq "aarch64")
 if (-not $IsArm64) {
     # Allow pure-Python local audit/upload commands via host Python if invoked directly;
     # otherwise print Companion Signposting pointing to apple-cross-action + remote-test.
-    if ($Subcommand -eq "audit-ipa" -or $Subcommand -eq "upload-testflight") {
+    if ($Subcommand -eq "audit-ipa" -or $Subcommand -eq "upload-testflight" -or $Subcommand -eq "visual-diff" -or $Subcommand -eq "extract-ipsw-tbd") {
         $py = Get-Command python -ErrorAction SilentlyContinue
         if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
         if ($py) {

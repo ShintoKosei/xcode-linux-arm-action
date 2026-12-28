@@ -944,7 +944,7 @@ def test_local_cli_drvfs_rejection_and_x86_64_signposting(
     assert enforce_local_arm64_or_signpost("test-binary") is False
     err_out = capsys.readouterr().err
     assert "ShintoKosei/apple-cross-action" in err_out
-    assert "macos-cross remote-test" in err_out
+    assert "apple-cross remote-test" in err_out
     assert "ubuntu-24.04-arm" in err_out
 
     # audit-ipa subcommand still works on x86_64 (pure Python!)
@@ -1178,7 +1178,7 @@ def test_powershell_launcher_ast_and_x86_64_signposting() -> None:
     assert run_proc.returncode != 0
     combined = run_proc.stdout + run_proc.stderr
     assert "ShintoKosei/apple-cross-action" in combined
-    assert "macos-cross remote-test" in combined
+    assert "apple-cross remote-test" in combined
     assert "ubuntu-24.04-arm" in combined
 
 

@@ -2,6 +2,28 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.2.0] - 2026-12-28
+
+### English
+
+Adds the **Visual Regression Engine**, **Semantic UI E2E Automation**, **Zero-Secret IPSW `dyld_shared_cache` TBD v4 Extractor**, and **Rooted Android Termux host support** — closing the full loop from zero-Xcode SwiftUI builds to headless iOS runtime verification on ARM64 Linux and Android.
+
+#### Added
+- **Visual Regression Engine (`src/visual_regression.py`)**: Pure-Python PNG SSIM / pixel-diff engine with golden-baseline comparison, diff-heatmap generation, and configurable threshold gating in `actions/boot-and-test`.
+- **Semantic UI E2E Automation (`actions/boot-and-test`, `src/guest_boot_helper.c`, `src/runtime_testing.py`)**: Declarative JSON/YAML UI test script execution (accessibility tap, text assertion, wait, and screenshot capture) inside headless iOS guests.
+- **Zero-Secret IPSW `dyld_shared_cache` TBD v4 Extractor (`src/ipsw_tbd_extractor.py`, `actions/stage-ios-sdk`)**: Clean-Room pure-Python extractor emitting linker-ready `.tbd` v4 symbol stubs from local iOS caches with zero redistribution.
+- **Rooted Android Termux Support & Windows Launcher (`src/build_idroid.sh`, `bin/xcode-arm.ps1`, `bin/xcode-linux-arm`)**: Adds rooted Termux host detection, PowerShell AST-verified launcher with `x86_64` signposting, and `examples/zero-secret-fullstack-swiftui-e2e.yml`.
+
+### 简体中文
+
+新增**视觉回归比对引擎**、**语义化 UI 自动化 E2E**、**零密钥 IPSW `dyld_shared_cache` TBD v4 提取器**与 **Root Android Termux 宿主支持**，打通零 Xcode SwiftUI 编译到无头 iOS 运行时验收的完整闭环。
+
+#### 新增
+- **视觉回归引擎（`src/visual_regression.py`）**：纯 Python PNG SSIM / 像素差分比对，支持基准图校验、热力差分图输出及可配置阈值门禁。
+- **语义化 UI E2E 自动化（`actions/boot-and-test`、`src/guest_boot_helper.c`、`src/runtime_testing.py`）**：支持在无头 iOS Guest 内执行声明式 UI 点击、文本断言、等待与截屏脚本。
+- **零密钥 IPSW `dyld_shared_cache` TBD v4 提取器（`src/ipsw_tbd_extractor.py`、`actions/stage-ios-sdk`）**：洁净室纯 Python 从本地缓存生成 `.tbd` v4 符号存根，零二进制再分发。
+- **Root Android Termux 支持与 Windows 启动器（`src/build_idroid.sh`、`bin/xcode-arm.ps1`、`bin/xcode-linux-arm`）**：补齐 Termux 宿主适配、通过 AST 校验的 PowerShell 启动器（含 `x86_64` 引导）及完整示例 `examples/zero-secret-fullstack-swiftui-e2e.yml`。
+
 ## [v1.1.2] - 2026-12-27
 
 ### English

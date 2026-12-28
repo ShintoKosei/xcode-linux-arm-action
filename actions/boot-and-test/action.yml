@@ -59,9 +59,17 @@ inputs:
     required: false
     default: ""
   ui-script:
-    description: "Multiline declarative UI actions: tap, swipe, hold, key, crown, wait, shot, listen."
+    description: "Declarative UI actions: tap, swipe, hold, key, crown, wait, shot, listen, assert-non-blank, assert-shot, wait-text, tap-text, assert-text, type, open-url, dump-ui."
     required: false
     default: ""
+  verify-non-blank-screen:
+    description: "Fail the run if the latest captured PNG screenshot is a black, white, or solid-color blank hang screen."
+    required: false
+    default: "false"
+  blank-screen-max-dominant:
+    description: "Maximum allowed dominant quantized color ratio (0.0-1.0) before flagging a blank screen."
+    required: false
+    default: "0.985"
   verify-non-silent-audio:
     description: "Fail the run if recorded .wav audio RMS energy falls below audio-rms-threshold."
     required: false
@@ -118,6 +126,8 @@ outputs:
     description: "'true' if a guest application crash was detected, otherwise 'false'."
   symbolicated-summary:
     description: "Markdown crash symbolication summary when a guest crash is detected."
+  visual-checks-json:
+    description: "JSON array of visual non-blank, screenshot regression diff, and semantic UI check outcomes."
 
 runs:
   using: "node24"

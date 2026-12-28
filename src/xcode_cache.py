@@ -305,6 +305,28 @@ def seed_prepare(
     return outputs
 
 
+def safe_tar_extractall(tf: tarfile.TarFile, dest: Path) -> None:
+    """Extract tar members safely across Python 3.10-3.13+ (with or without PEP 706 `data_filter`)."""
+    dest_resolved = dest.resolve()
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(path=dest, filter="data")
+        return
+    for member in tf.getmembers():
+        if member.isdev():
+            raise XcodeCacheError(f"Refusing device node in tar archive: {member.name!r}")
+        norm = member.name.replace("\\", "/")
+        if norm.startswith("/") or ".." in norm.split("/"):
+            raise XcodeCacheError(f"Unsafe tar member path: {member.name!r}")
+        target = (dest_resolved / norm).resolve()
+        if target != dest_resolved and not str(target).startswith(str(dest_resolved) + os.sep):
+            raise XcodeCacheError(f"Tar member escapes destination: {member.name!r}")
+        if member.issym() or member.islnk():
+            link_norm = member.linkname.replace("\\", "/")
+            if link_norm.startswith("/") or ".." in link_norm.split("/"):
+                raise XcodeCacheError(f"Unsafe tar link target: {member.linkname!r}")
+    tf.extractall(path=dest)
+
+
 def extract_archive(archive: Path, dest: Path) -> None:
     """Extract a .tar.zst (or plain/gz tar) archive into dest."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -319,7 +341,7 @@ def extract_archive(archive: Path, dest: Path) -> None:
         )
     elif tarfile.is_tarfile(archive):
         with tarfile.open(archive, "r:*") as tf:
-            tf.extractall(path=dest, filter="data")
+            safe_tar_extractall(tf, dest)
     else:
         raise XcodeCacheError(f"{archive.name} is not a valid tar/zstd archive")
 

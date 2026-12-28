@@ -1,12 +1,13 @@
 # xcode-linux-arm-action
 
-**Headless Xcode, Real 5-OS Apple Runtime Testing & IPA Signing on Free ARM64 Linux Runners**
+**The ARM64 Runtime, Visual Regression & Headless Xcode Engine of the Open-Source Apple Toolchain Alternative (`ubuntu-24.04-arm`, Windows on ARM WSL2 & Rooted Android 16 Termux)**
 
 **English** · [简体中文](README.zh-CN.md)
 
 Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across **iOS, iPadOS, watchOS, tvOS, and macOS**), audit &amp; symbolicate builds, and sign/package/upload `.ipa` / `.tipa` / Rootless `.deb` bundles to TestFlight directly on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners via [`tiann/iDroid`](https://github.com/tiann/iDroid) and [`rcodesign`](https://github.com/indygreg/apple-platform-rs) — with **zero macOS runners**, **zero redistributed Apple binaries**, and guaranteed `dist/post.mjs` cleanup. For fast zero-Xcode macOS `.dmg`/`.pkg` and iOS `.ipa`/`.tipa` cross-compilation on `ubuntu-24.04` (`x86_64`), pair with [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (production-proven by [`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix), shrinking its signed macOS `.dmg` from **`67.41 MiB`** to **`10.89 MiB`** at zero macOS CI cost).
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ShintoKosei/xcode-linux-arm-action/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
+[![Marketplace](https://img.shields.io/badge/Marketplace-xcode--linux--arm--action-7C3AED?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/xcode-headless-ios-builder-on-arm64-linux-idroid)
 [![Release](https://img.shields.io/github/v/release/ShintoKosei/xcode-linux-arm-action?display_name=tag&include_prereleases&sort=semver&logo=github&logoColor=white&label=Release)](https://github.com/ShintoKosei/xcode-linux-arm-action/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563EB?logo=gnu&logoColor=white)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-ubuntu--24.04--arm%20%7C%20ARM64%20Linux-E95420?logo=ubuntu&logoColor=white)](#quickstart)
@@ -27,9 +28,9 @@ Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across
 
 | Workload | Recommended Repository | Runner / Host | License | Xcode Secret? |
 | --- | --- | --- | --- | --- |
-| Native macOS apps (`.app`/`.dmg`/`.pkg`/`.xcframework`), zero-Xcode iOS `.ipa`/`.tipa`, KMP `iosArm64`, Rust/Go/Zig/.NET/NSH | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | `ubuntu-24.04` (`x86_64`) &amp; Windows WSL2 | `Apache-2.0` | **No** |
+| Zero-Xcode 5-OS cross-compilation (`macOS`, `iOS`, `watchOS`, `tvOS`, `visionOS`), Swift 100% macros (`@Observable`, `#Predicate`, `@Entry`, `#Preview`), pure-Python `UDZO` `.dmg` / `.ipa` | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | Linux, WSL2, **Pure Native Windows (`--native`)** &amp; **Android Termux** | `Apache-2.0` | **No** |
 | Headless `xcodebuild` (SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH) -> `.ipa` &amp; TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (root `@v1`) | `ubuntu-24.04-arm` (`aarch64`) &amp; ARM64 Linux/WSL2 | `GPL-3.0-only` | **Yes** (`url` recommended, `xcfetch`, or fallback `cache`) |
-| Real Apple OS unit tests &amp; 5-OS visual/audio/`os_log` E2E (`actions/test-binary` &amp; `actions/boot-and-test`) | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (sub-actions `@v1`) | `ubuntu-24.04-arm` (`aarch64`) | `GPL-3.0-only` | **No** (Apple CDN IPSW) |
+| Real Apple OS unit tests (`nano-rootfs`), **visual non-blank &amp; red-diff regression** (`assert-non-blank`, `assert-shot`), semantic UI E2E (`wait-text`, `tap-text`, `type`, `open-url`), &amp; zero-secret `dyld_shared_cache` `.tbd` v4 extraction | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (sub-actions `@v1`) | `ubuntu-24.04-arm`, ARM64 WSL2 &amp; **Rooted Android 16 Termux** | `GPL-3.0-only` | **No** (Apple CDN IPSW) |
 
 ---
 
@@ -83,7 +84,8 @@ All templates use Node 24 Actions (`@v6`/`@v7`/`@v8`), **Gradle `9.9.4`**, **Kot
 
 | Framework | Full Example Workflow | Strategy |
 | --- | --- | --- |
-| **SwiftUI / Native iOS** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | Single-job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
+| **Zero-Secret Full-Stack SwiftUI + Visual E2E** | [`examples/zero-secret-fullstack-swiftui-e2e.yml`](examples/zero-secret-fullstack-swiftui-e2e.yml) | Job 1 `apple-cross-action` Swift 100% `.ipa` -> Job 2 `boot-and-test@v1` iOS 27.2.1 `verify-non-blank-screen` |
+| **SwiftUI / Native iOS (`xcodebuild`)** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | Single-job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
 | **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04` (`stage-ios-sdk@v1` + `apple-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`) -> Job 2 `iDroid` `.ipa` |
 | **Flutter iOS** | [`examples/flutter-ios-relay.yml`](examples/flutter-ios-relay.yml) | Job 1 Linux `flutter build bundle` -> Job 2 `iDroid` `Runner.app` -> `rcodesign` `.ipa` |
 | **Flutter macOS Desktop** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/package@v1` `.dmg` |

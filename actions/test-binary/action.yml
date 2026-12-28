@@ -37,6 +37,10 @@ inputs:
     description: "Reclaim bulky preinstalled runner toolchains before staging Apple runtime rootfs."
     required: false
     default: "true"
+  nano-rootfs:
+    description: "Prune bulky non-CLI wallpapers, audio, and preinstalled asset bundles for minimal CLI test rootfs footprint."
+    required: false
+    default: "false"
   cache-ikernel:
     description: "Reuse cached GPL-3.0 ikernel/fwprep host binaries when available."
     required: false

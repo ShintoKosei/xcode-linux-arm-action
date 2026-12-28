@@ -30,6 +30,14 @@ inputs:
     description: "Optional newline-separated HTTP headers (Header: Value) sent when downloading the archive."
     required: false
     default: ""
+  dyld-cache-path:
+    description: "Optional path to a local or IPSW-extracted dyld_shared_cache to synthesize zero-secret .tbd v4 stubs."
+    required: false
+    default: ""
+  frameworks:
+    description: "Optional comma-separated framework filter (e.g. 'ARKit,HealthKit,CallKit') when using dyld-cache-path."
+    required: false
+    default: ""
 
 outputs:
   ios-sdk-path:
@@ -63,4 +71,6 @@ runs:
         INPUT_XCODE-ARCHIVE-URL: ${{ inputs.xcode-archive-url }}
         INPUT_XCODE-ARCHIVE-SHA256: ${{ inputs.xcode-archive-sha256 }}
         INPUT_ARCHIVE-HEADERS: ${{ inputs.archive-headers }}
+        INPUT_DYLD-CACHE-PATH: ${{ inputs.dyld-cache-path }}
+        INPUT_FRAMEWORKS: ${{ inputs.frameworks }}
       run: python3 -m src.stage_ios_sdk

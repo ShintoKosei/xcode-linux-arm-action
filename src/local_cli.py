@@ -9,7 +9,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from src.ipa_audit_and_upload import audit_ipa_bundle, upload_ipa_to_testflight
 from src.preflight import enforce_apple_license, get_host_arch
@@ -19,6 +19,12 @@ from src.stage_rootfs import GUEST_WORKSPACE_PATH, stage_environment
 
 DEFAULT_LOCAL_WORK_DIR = Path.home() / ".cache" / "xcode-linux-arm" / "work"
 _WSL_DRVFS_PATH_RE = re.compile(r"^/mnt/[a-zA-Z](?:/|$)")
+_ANDROID_FUSE_PATH_RE = re.compile(r"^/(?:sdcard|storage/emulated|storage/self)(?:/|$)")
+
+
+def is_termux_environment(environ: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return bool(env.get("TERMUX_VERSION") or "com.termux" in env.get("PREFIX", ""))
 _DISALLOWED_ROOTFS_FSTYPES = frozenset(
     {
         "9p",
@@ -38,16 +44,17 @@ def format_x86_64_signpost(arch: str, subcommand: str) -> str:
     """Return structured Companion Signposting guidance for non-ARM64 (x86_64) hosts."""
     return (
         f"[xcode-linux-arm] Host architecture '{arch}' cannot execute native ARM64 Apple "
-        f"binaries via iDroid ('{subcommand}' requires aarch64 Linux or Windows on ARM WSL2).\n"
+        f"binaries via iDroid ('{subcommand}' requires aarch64 Linux, Windows on ARM WSL2, "
+        "or rooted Android aarch64 Termux).\n"
         "\n"
-        "Companion Ecosystem Signposting (Recommended for x86_64 / Windows x64 / Linux x86_64):\n"
-        "  1. Fast cross-compilation (.app/.dmg/.pkg/.xcframework/KMP/Rust/Go/C++/Swift/Meson):\n"
-        "     -> ShintoKosei/apple-cross-action (`apple-cross` CLI / `bin/apple-cross.ps1`)\n"
+        "Apple Toolchain Alternative Signposting (Recommended for x86_64 Linux & Windows):\n"
+        "  1. Zero-Mac 5-OS cross-compilation & Swift 100% macros (Linux, WSL2, Pure Native Windows --native, Android Termux):\n"
+        "     -> ShintoKosei/apple-cross-action (`apple-cross` CLI / `bin/apple-cross.ps1 --native`)\n"
         "        https://github.com/ShintoKosei/apple-cross-action\n"
-        "  2. Real Apple OS runtime testing & UI/audio E2E from your x86_64 machine:\n"
-        "     -> `macos-cross remote-test` dispatches your binary or app onto free GitHub Actions\n"
+        "  2. Real Apple OS runtime testing, visual regression & audio E2E from your x86_64 machine:\n"
+        "     -> `apple-cross remote-test` dispatches your binary or .ipa onto free GitHub Actions\n"
         "        `ubuntu-24.04-arm` runners powered by `ShintoKosei/xcode-linux-arm-action`\n"
-        "        and downloads PNG screenshots, .wav audio captures, and symbolicated logs!\n"
+        "        and downloads PNG screenshots, visual diff images, .wav audio, and symbolicated logs!\n"
     )
 
 
@@ -96,6 +103,12 @@ def validate_rootfs_filesystem(
     files, and output artifact directories; ONLY the iDroid rootfs/work-dir requires ext4.
     """
     raw_str = str(work_or_rootfs_dir).replace("\\", "/")
+    if _ANDROID_FUSE_PATH_RE.match(raw_str):
+        raise ValueError(
+            f"Refusing Android FUSE/sdcardfs path '{work_or_rootfs_dir}' for iDroid rootfs/work-dir. "
+            "Use a native Android ext4/f2fs path such as '/data/local/tmp/xcode-linux-arm' or "
+            "'~/.cache/xcode-linux-arm/work'."
+        )
     if _WSL_DRVFS_PATH_RE.match(raw_str):
         raise ValueError(
             f"Refusing DrvFS/Windows mount path '{work_or_rootfs_dir}' for iDroid rootfs/work-dir. "
@@ -172,6 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tb.add_argument("--rootfs-cache-read-url", default="")
     p_tb.add_argument("--rootfs-cache-write-url", default="")
     p_tb.add_argument("--rootfs-cache-headers", default="")
+    p_tb.add_argument("--nano-rootfs", action="store_true", help="Prune non-CLI media/assets for minimal CLI test rootfs.")
     p_tb.add_argument("--timeout-minutes", type=float, default=15.0)
     p_tb.add_argument("--work-dir", default=str(DEFAULT_LOCAL_WORK_DIR))
 
@@ -191,6 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--clipboard-text", default="")
     p_bt.add_argument("--ui-script", default="", help="Inline multiline UI script.")
     p_bt.add_argument("--ui-script-file", default="", help="Path to file containing declarative UI script.")
+    p_bt.add_argument("--verify-non-blank-screen", action="store_true", help="Fail if screenshot is a blank black/white/solid screen.")
+    p_bt.add_argument("--blank-screen-max-dominant", type=float, default=0.985)
     p_bt.add_argument("--verify-non-silent-audio", action="store_true")
     p_bt.add_argument("--audio-rms-threshold", type=float, default=0.002)
     p_bt.add_argument("--dsym-path", default="")
@@ -218,6 +234,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_tf.add_argument("--app-id", default="", help="Optional App Store Connect numeric App ID.")
     p_tf.add_argument("--platform", default="IOS", help="Target Apple platform (IOS, MAC_OS, TV_OS, VISION_OS).")
     p_tf.add_argument("--work-dir", default="", help="Optional temporary scratch directory.")
+
+    # 7. visual-diff (works on all host architectures)
+    p_vd = sub.add_parser("visual-diff", help="Run zero-dep PNG blank-screen & baseline visual regression diff.")
+    p_vd.add_argument("actual_png", help="Captured PNG screenshot path.")
+    p_vd.add_argument("--baseline", default="", help="Optional baseline PNG for pixel regression diff.")
+    p_vd.add_argument("--diff-out", default="", help="Optional output path for red-diff highlight PNG.")
+    p_vd.add_argument("--max-diff-ratio", type=float, default=0.02)
+    p_vd.add_argument("--max-dominant-ratio", type=float, default=0.985)
+
+    # 8. extract-ipsw-tbd (works on all host architectures)
+    p_et = sub.add_parser("extract-ipsw-tbd", help="Synthesize zero-secret iPhoneOS.sdk .tbd v4 stubs from dyld_shared_cache.")
+    p_et.add_argument("--dyld-cache", required=True, help="Path to primary dyld_shared_cache file.")
+    p_et.add_argument("--sdk-out", required=True, help="Output iPhoneOS.sdk directory.")
+    p_et.add_argument("--framework", action="append", default=[], help="Optional framework filter (repeatable).")
 
     return parser
 
@@ -251,7 +281,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
-    # Native iDroid commands require ARM64 Linux (or Windows on ARM64 WSL2).
+    if cmd == "visual-diff":
+        from src.visual_regression import compare_png_visual_diff, verify_non_blank_png
+
+        nb = verify_non_blank_png(args.actual_png, max_dominant_ratio=args.max_dominant_ratio)
+        payload: dict[str, object] = {"non_blank": nb}
+        ok = bool(nb["passed"])
+        if args.baseline:
+            diff_res = compare_png_visual_diff(
+                args.actual_png,
+                args.baseline,
+                max_diff_ratio=args.max_diff_ratio,
+                diff_out_path=args.diff_out or None,
+            )
+            payload["diff"] = diff_res
+            ok = ok and bool(diff_res["passed"])
+        print(json.dumps(payload, indent=2))
+        return 0 if ok else 1
+
+    if cmd == "extract-ipsw-tbd":
+        from src.ipsw_tbd_extractor import stage_sdk_tbds_from_dyld_cache
+
+        out = stage_sdk_tbds_from_dyld_cache(args.dyld_cache, args.sdk_out, frameworks=args.framework)
+        print(json.dumps(out, indent=2))
+        return 0
+
+    # Native iDroid commands require ARM64 Linux (or Windows on ARM64 WSL2 / Rooted Android Termux).
     if not enforce_local_arm64_or_signpost(cmd):
         return 1
 
@@ -327,6 +382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rootfs_cache_read_url=args.rootfs_cache_read_url,
             rootfs_cache_write_url=args.rootfs_cache_write_url,
             rootfs_cache_headers=args.rootfs_cache_headers,
+            nano_rootfs=bool(args.nano_rootfs),
             timeout_minutes=args.timeout_minutes,
             work_dir=validated_work_dir,
         )
@@ -350,6 +406,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             gps_lon=args.gps_lon,
             clipboard_text=args.clipboard_text,
             ui_script=ui_script_text,
+            verify_non_blank_screen=bool(args.verify_non_blank_screen),
+            blank_screen_max_dominant=args.blank_screen_max_dominant,
             verify_non_silent_audio=args.verify_non_silent_audio,
             audio_rms_threshold=args.audio_rms_threshold,
             dsym_path=args.dsym_path,
