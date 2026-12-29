@@ -4,7 +4,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across **iOS, iPadOS, watchOS, tvOS, and macOS**), audit &amp; symbolicate builds, and sign/package/upload `.ipa` / `.tipa` / Rootless `.deb` bundles to TestFlight directly on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners via [`tiann/iDroid`](https://github.com/tiann/iDroid) and [`rcodesign`](https://github.com/indygreg/apple-platform-rs) — with **zero macOS runners**, **zero redistributed Apple binaries**, and guaranteed `dist/post.mjs` cleanup. For fast zero-Xcode macOS `.dmg`/`.pkg` and iOS `.ipa`/`.tipa` cross-compilation on `ubuntu-24.04` (`x86_64`), pair with [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (production-proven by [`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix), shrinking its signed macOS `.dmg` from **`67.41 MiB`** to **`10.89 MiB`** at zero macOS CI cost).
+Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across **iOS, iPadOS, watchOS, tvOS, and macOS**), audit &amp; symbolicate builds, and sign/package/upload `.ipa` / `.tipa` / Rootless `.deb` bundles to TestFlight directly on GitHub-hosted **`ubuntu-24.04-arm` (`aarch64`)** runners via [`tiann/iDroid`](https://github.com/tiann/iDroid) and [`rcodesign`](https://github.com/indygreg/apple-platform-rs) — with **zero macOS runners**, **zero redistributed Apple binaries**, and guaranteed `dist/post.mjs` cleanup. For fast zero-Xcode macOS `.dmg`/`.pkg` and iOS `.ipa`/`.tipa` cross-compilation across **5 non-Mac host platforms** and **14 languages** powered by pure-Rust/WASI **`apple-cross-core`**, pair with [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (`@v2`, production-proven by [`ShintoKosei/Opuix`](https://github.com/ShintoKosei/Opuix), shrinking its signed macOS `.dmg` from **`67.41 MiB`** to **`10.89 MiB`** / verified **`11.06 MiB`** `.dmg` + **`12.12 MiB`** `.ipa` at zero macOS CI cost).
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ShintoKosei/xcode-linux-arm-action/ci.yml?branch=main&logo=githubactions&logoColor=white&label=CI)](https://github.com/ShintoKosei/xcode-linux-arm-action/actions/workflows/ci.yml)
 [![Marketplace](https://img.shields.io/badge/Marketplace-xcode--linux--arm--action-7C3AED?logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/xcode-headless-ios-builder-on-arm64-linux-idroid)
@@ -28,7 +28,7 @@ Run headless `xcodebuild`, execute real Apple OS unit/UI/audio E2E tests (across
 
 | Workload | Recommended Repository | Runner / Host | License | Xcode Secret? |
 | --- | --- | --- | --- | --- |
-| Zero-Xcode 5-OS cross-compilation (`macOS`, `iOS`, `watchOS`, `tvOS`, `visionOS`), Swift 100% macros + **SwiftData `@Model`/`@Query`** + Swift 6 **`Testing`**, pure-Python **Storyboard/XIB/CoreData/Metal/CoreML/Intents/`Assets.car`/`.appex`**, `UDZO` `.dmg` / `.ipa` &amp; zero-keychain ASC provisioning | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) | Linux, WSL2, **Pure Native Windows (`--native`)** &amp; **Android Termux** | `Apache-2.0` | **No** |
+| Zero-Xcode 5-OS cross-compilation (`macOS`, `iOS`, `watchOS`, `tvOS`, `visionOS`) across **14 languages**, pure-Rust/WASI **`apple-cross-core`** (`codesign`/`asc-jwt`/`UDZO`), Swift macros + **SwiftData `@Model`/`@Query`** + Swift 6 **`Testing`**, Storyboard/XIB/CoreData/Metal/CoreML/`Assets.car`/`.appex`, `.dmg`/`.pkg`/`.ipa`/`.tipa` &amp; zero-keychain ASC provisioning | [**`ShintoKosei/apple-cross-action`**](https://github.com/ShintoKosei/apple-cross-action) (`@v2`) | **5 Non-Mac Host Platforms**: Linux, Windows (Native NTFS &amp; WSL2), Android Termux, **HarmonyOS 7** &amp; **`📱 iOS/iPadOS a-Shell`** | `Apache-2.0` | **No** |
 | Headless `xcodebuild` (SwiftUI/UIKit/CocoaPods/XcodeGen/Flutter/Unity/RN/Tauri/NSH) -> `.ipa` &amp; TestFlight | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (root `@v1`) | `ubuntu-24.04-arm` (`aarch64`) &amp; ARM64 Linux/WSL2 | `GPL-3.0-only` | **Yes** (`url` recommended, `xcfetch`, or fallback `cache`) |
 | Real Apple OS unit tests (`nano-rootfs`), **visual non-blank &amp; red-diff regression** (`assert-non-blank`, `assert-shot`), **zero-code-change `.ipa`/`.tipa` in-process UI tree probing** (`idroid-uitree-probe.dylib` via `LC_LOAD_WEAK_DYLIB` powering `wait-text`, `tap-text`, `assert-text`, `dump-ui`), `type`/`open-url`, &amp; zero-secret `dyld_shared_cache` `.tbd` v4 extraction | [**`ShintoKosei/xcode-linux-arm-action`**](https://github.com/ShintoKosei/xcode-linux-arm-action) (sub-actions `@v1`) | `ubuntu-24.04-arm`, ARM64 WSL2 &amp; **Rooted Android 16 Termux** | `GPL-3.0-only` | **No** (Apple CDN IPSW) |
 
@@ -78,21 +78,21 @@ jobs:
 
 </details>
 
-<details><summary><b>8-Framework Zero-Mac Relay Gallery &amp; Turnkey Reusable Workflow</b></summary>
+<details><summary><b>9-Workflow Zero-Mac Relay Gallery (8 Frameworks) &amp; Turnkey Reusable Workflow</b></summary>
 
 All templates use Node 24 Actions (`@v6`/`@v7`/`@v8`), **Gradle `9.9.4`**, **Kotlin `2.5.0`**, **CMP `1.13.0`**, **AGP `9.5.3`**, **JDK `21`/`25`**, **Rust `edition = "2024"`** (`dtolnay/rust-toolchain@stable`), and **XcodeGen `2.49.1`**.
 
 | Framework | Full Example Workflow | Strategy |
 | --- | --- | --- |
-| **Zero-Secret Full-Stack SwiftUI + Visual E2E** | [`examples/zero-secret-fullstack-swiftui-e2e.yml`](examples/zero-secret-fullstack-swiftui-e2e.yml) | Job 1 `apple-cross-action` Swift 100% `.ipa` -> Job 2 `boot-and-test@v1` iOS 27.2.1 `verify-non-blank-screen` |
+| **Zero-Secret Full-Stack SwiftUI + Visual E2E** | [`examples/zero-secret-fullstack-swiftui-e2e.yml`](examples/zero-secret-fullstack-swiftui-e2e.yml) | Job 1 `apple-cross-action@v2` Swift 100% `.ipa` -> Job 2 `boot-and-test@v1` iOS 27.2.1 `verify-non-blank-screen` |
 | **SwiftUI / Native iOS (`xcodebuild`)** | [`examples/swiftui-ios.yml`](examples/swiftui-ios.yml) | Single-job `ubuntu-24.04-arm` + `prepare-swiftpm: "true"` + `audit-ipa` |
-| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04` (`stage-ios-sdk@v1` + `apple-cross-action` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`) -> Job 2 `iDroid` `.ipa` |
+| **KMP / Compose Multiplatform** | [`examples/kmp-compose-ios-relay.yml`](examples/kmp-compose-ios-relay.yml) | Job 1 `ubuntu-24.04` (`stage-ios-sdk@v1` + `apple-cross-action@v2` + Gradle `9.9.4` / Kotlin `2.5.0` / CMP `1.13.0`) -> Job 2 `iDroid` `.ipa` |
 | **Flutter iOS** | [`examples/flutter-ios-relay.yml`](examples/flutter-ios-relay.yml) | Job 1 Linux `flutter build bundle` -> Job 2 `iDroid` `Runner.app` -> `rcodesign` `.ipa` |
-| **Flutter macOS Desktop** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/package@v1` `.dmg` |
+| **Flutter macOS Desktop** | [`examples/flutter-macos-desktop.yml`](examples/flutter-macos-desktop.yml) | Job 1 `iDroid` `macos/Runner.app` -> Job 2 `apple-cross-action/actions/setup@v2` (`skip-sdk: "true"`) + `apple-cross-action/actions/package@v2` `.dmg` |
 | **Unity iOS** | [`examples/unity-ios-relay.yml`](examples/unity-ios-relay.yml) | Job 1 Linux `game-ci/unity-builder@v4` -> Job 2 `iDroid` `Unity-iPhone` -> `.ipa` |
 | **React Native iOS** | [`examples/react-native-ios-relay.yml`](examples/react-native-ios-relay.yml) | Job 1 Linux Node 24 Metro bundle -> Job 2 `prepare-cocoapods: "true"` + `iDroid` -> `.ipa` |
 | **Tauri v2 iOS** | [`examples/tauri-v2-ios-relay.yml`](examples/tauri-v2-ios-relay.yml) | Job 1 Linux Rust `edition = "2024"` `aarch64-apple-ios` -> Job 2 `prepare-xcodegen: "true"` (`2.49.1`) -> `.ipa` |
-| **Native Shell (`nsh.dev`) iOS + E2E** | [`examples/nsh-ios-relay.yml`](examples/nsh-ios-relay.yml) | Job 1 Linux `install-nsh: "true"` -> Job 2 `iDroid` `.ipa` + `boot-and-test@v1` PNG &amp; `.wav` E2E |
+| **Native Shell (`nsh.dev`) iOS + E2E** | [`examples/nsh-ios-relay.yml`](examples/nsh-ios-relay.yml) | Job 1 Linux `apple-cross-action@v2` (`install-nsh: "true"`) -> Job 2 `iDroid` `.ipa` + `boot-and-test@v1` PNG &amp; `.wav` E2E |
 
 ```yaml
 # Turnkey reusable workflow (.github/workflows/reusable-ios-ipa.yml@v1):
@@ -118,7 +118,7 @@ jobs:
 
 <details><summary><b>Zero-Xcode-Secret Runtime Testing (actions/test-binary &amp; actions/boot-and-test — 5 Apple OSes)</b></summary>
 
-Neither sub-action requires an Xcode archive or Apple ID cookies — both stream official Apple CDN Restore IPSW runtimes via HTTP Range. Supports **5 OSes**: `ios` (`iPhone14,7`, `dynamic-island`, `--app-group`, GPS, clipboard), `ipados` (`iPad13,18`), `watchos` (`Watch7,1`, ~5 GB, `crown DELTA`), `tvos` (`AppleTV14,1`, `key`), and `macos` (`MacBookAir10,1`). Declarative `ui-script` commands: `tap X Y`, `swipe X1 Y1 X2 Y2`, `hold X Y MS`, `key NAME`, `crown DELTA`, `wait SEC`, `shot NAME.png`, `listen SEC OUT.wav`. Setting `gpu-record: "true"` stubs Metal on headless cloud runners for UIKit/SwiftUI/CoreAnimation layout &amp; screenshot checks (heavy hardware 3D shaders are stubbed).
+Neither sub-action requires an Xcode archive or Apple ID cookies — both stream official Apple CDN Restore IPSW runtimes via HTTP Range. Supports **5 OSes**: `ios` (`iPhone14,7`, `dynamic-island`, `--app-group`, GPS, clipboard), `ipados` (`iPad14,1`), `watchos` (`Watch7,1`, ~5 GB, `crown DELTA`), `tvos` (`AppleTV14,1`, `key`), and `macos` (`MacBookAir10,1`). Declarative line-oriented `ui-script` DSL commands (16 total): low-level `tap X Y`, `swipe X1 Y1 X2 Y2`, `hold X Y MS`, `key NAME`, `crown DELTA`, `wait SEC`, `shot NAME.png`, `listen SEC OUT.wav`; visual &amp; semantic `assert-non-blank`, `assert-shot`, `wait-text`, `tap-text`, `assert-text`, `type`, `open-url`, `dump-ui`. Setting `gpu-record: "true"` stubs Metal on headless cloud runners for UIKit/SwiftUI/CoreAnimation layout &amp; screenshot checks (heavy hardware 3D shaders are stubbed).
 
 ```yaml
 # 1. Real Apple OS unit-test runner (Rust, KMP macosArm64Test, Go, C++, Swift):
@@ -147,9 +147,11 @@ Neither sub-action requires an Xcode archive or Apple ID cookies — both stream
     ui-script: |
       wait 3
       shot 01-launch.png
-      tap 195 420
-      swipe 195 600 195 200
-      shot 02-scrolled.png
+      assert-non-blank
+      wait-text "Welcome"
+      tap-text "Continue"
+      type "hello@example.com"
+      dump-ui ui-tree.json
       listen 2 03-audio.wav
 ```
 
@@ -250,21 +252,41 @@ build:
 
 </details>
 
-<details><summary><b>Local Execution on Windows (WSL2) &amp; Linux (ARM64 vs x86_64)</b></summary>
+<details><summary><b>Local CLI (`bin/xcode-linux-arm` &amp; `bin/xcode-arm.ps1`) — ARM64 Linux, Windows on ARM WSL2 &amp; Rooted Android 16 Termux</b></summary>
 
-- **Standard `x86_64` Windows / Linux**: `ikernel` requires `aarch64`. Use [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (`apple-cross` / `apple-cross.ps1`, with `macos-cross` alias preserved) locally and dispatch real Apple OS runs to free GitHub `ubuntu-24.04-arm` runners via `apple-cross remote-test`.
-- **Windows on ARM (ARM64 WSL2 with `CONFIG_SECCOMP_FILTER`) &amp; ARM64 Linux**: Keep `work-dir` / rootfs on native Linux **`ext4`** (never `/mnt/*` DrvFS; input repos and output `.ipa`/PNG/`.wav` may reside on `/mnt/*`):
+- **Standard `x86_64` Windows / Linux**: `ikernel` requires `aarch64` (`audit-ipa`, `upload-testflight`, `visual-diff`, and `extract-ipsw-tbd` run natively on every architecture). For builds, use [`ShintoKosei/apple-cross-action`](https://github.com/ShintoKosei/apple-cross-action) (`apple-cross` / `apple-cross.ps1 --native`) locally and dispatch real Apple OS runs via `apple-cross remote-test`.
+- **ARM64 Linux, Windows on ARM (ARM64 WSL2 with `CONFIG_SECCOMP_FILTER`) &amp; Rooted Android 16 Termux**: Pin `--work-dir` to native `ext4`/`f2fs` (e.g., `~/.cache/xcode-linux-arm/work` or `/data/local/tmp/xcode-linux-arm` on Termux — never `/mnt/*` DrvFS or `/sdcard` FUSE; input `.ipa`/binaries and output PNG/`.wav` may stay anywhere).
+
+| Subcommand | Arch | Key Flags &amp; Role |
+| --- | --- | --- |
+| `stage` | `aarch64` | Stage headless iDroid runtime (&amp; optional Xcode) on `ext4`: `--accept-apple-license`, `--system`, `--device-model`, `--toolchain-mode`, `--work-dir` |
+| `run` | `aarch64` | Execute a guest command inside a staged iDroid rootfs: `--work-dir`, `--timeout-minutes`, `-- <cmd...>` |
+| `test-binary` | `aarch64` | Run ARM64 macOS/iOS unit-test binaries with zero Xcode secrets: `--binary-path`, `--system`, `--nano-rootfs`, `--dsym-path` |
+| `boot-and-test` | `aarch64` | Boot 5 Apple OSes, run 16-command `ui-script`, verify visuals &amp; audio: `--app-path`, `--ui-script-file`, `--no-inject-ui-probe`, `--verify-non-blank-screen`, `--verify-non-silent-audio` |
+| `audit-ipa` | All | Pre-submission App Store `.ipa`/`.tipa` audit: `<ipa_path>`, `--mobileprovision`, `--json` |
+| `upload-testflight` | All | Direct App Store Connect API v1 `.ipa` upload: `<ipa_path>`, `--key-id`, `--issuer-id`, `--private-key`, `--platform` |
+| `visual-diff` | All | Zero-dep PNG blank-screen &amp; PSNR/entropy/pixel-diff regression check: `<actual_png>`, `--baseline`, `--diff-out`, `--max-diff-ratio` |
+| `extract-ipsw-tbd` | All | Zero-secret `dyld_shared_cache` `.tbd` v4 stub synthesizer: `--dyld-cache`, `--sdk-out`, `--framework` |
 
 ```bash
-# ARM64 Linux / ARM64 WSL2 (native ext4 work-dir):
-INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR="$HOME/.cache/xcode-linux-arm" \
-  INPUT_APP_PATH=./MyApp.app INPUT_IPA_OUTPUT_PATH=./dist/MyApp.ipa \
-  INPUT_AUDIT_IPA=true python3 -m src.cli
+# ARM64 Linux / ARM64 WSL2 (8 subcommands via bin/xcode-linux-arm):
+./bin/xcode-linux-arm stage --accept-apple-license --system ios --work-dir "$HOME/.cache/xcode-linux-arm/work"
+./bin/xcode-linux-arm run --work-dir "$HOME/.cache/xcode-linux-arm/work" -- uname -a
+./bin/xcode-linux-arm test-binary --accept-apple-license --system macos --nano-rootfs --binary-path ./my_tests
+./bin/xcode-linux-arm boot-and-test --accept-apple-license --system ios --app-path ./dist/MyApp.ipa --verify-non-blank-screen --no-inject-ui-probe
+./bin/xcode-linux-arm audit-ipa ./dist/MyApp.ipa --json
+./bin/xcode-linux-arm upload-testflight ./dist/MyApp.ipa --key-id "$ASC_KEY_ID" --issuer-id "$ASC_ISSUER_ID" --private-key ./AuthKey.p8
+./bin/xcode-linux-arm visual-diff ./shot.png --baseline ./golden.png --diff-out ./diff.png
+./bin/xcode-linux-arm extract-ipsw-tbd --dyld-cache ./dyld_shared_cache_arm64e --sdk-out ./iPhoneOS.sdk --framework UIKit
+
+# Rooted Android 16 Termux (use ext4/f2fs /data/local/tmp, never /sdcard FUSE):
+su -c './bin/xcode-linux-arm boot-and-test --accept-apple-license --system ios --work-dir /data/local/tmp/xcode-linux-arm --app-path /sdcard/Download/MyApp.ipa --verify-non-blank-screen'
 ```
 
 ```powershell
-# Windows on ARM PowerShell (translates paths via wslpath and pins rootfs to WSL2 ext4):
-wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR="$HOME/.cache/xcode-linux-arm" python3 -m src.cli'
+# Windows on ARM PowerShell (translates paths via wslpath, pins rootfs to WSL2 ext4, signposts on x86_64):
+.\bin\xcode-arm.ps1 boot-and-test --accept-apple-license --system ios --app-path .\dist\MyApp.ipa --verify-non-blank-screen
+.\bin\xcode-arm.ps1 audit-ipa .\dist\MyApp.ipa --json
 ```
 
 </details>
@@ -274,11 +296,12 @@ wsl -d Ubuntu-24.04 -- bash -lc 'INPUT_ACCEPT_APPLE_LICENSE=true INPUT_WORK_DIR=
 | Entrypoint | Key Inputs (`default`) | Outputs |
 | --- | --- | --- |
 | **`ShintoKosei/xcode-linux-arm-action@v1`** (Root) | `accept-apple-license` (`"false"`, **required `"true"`**), `toolchain-mode` (`"url"`\|`"xcfetch"`\|`"cache"`), `xcode-archive-url`, `xcode-archive-path` (cache mode; falls back to `XCODE_CACHE_ARCHIVE_PATH`), `xcode-archive-sha256` (falls back to `XCODE_CACHE_ARCHIVE_SHA256` / `manifest.json`), `xcode-archive-headers`, `xcfetch-cookies-b64`, `xcode-version`, `ipsw-url`, `cache-ikernel` (`"true"`), `ikernel-cache-dir`, `rootfs-cache-read-url`, `rootfs-cache-write-url`, `rootfs-cache-headers`, `free-disk-space` (`"true"`), `prepare-swiftpm` (`"false"`), `swiftpm-project-dir` (`"."`), `prepare-cocoapods` (`"false"`), `prepare-xcodegen` (`"false"`), `xcodegen-version` (`"2.49.1"`), `command`, `timeout-minutes` (`"60"`), `work-dir` (`"/tmp/idroid-work"`), `app-path`, `ipa-output-path`, `package-format` (`"ipa"`\|`"tipa"`\|`"deb"`), `deb-scheme` (`"rootless"`\|`"roothide"`\|`"standard"`), `signer` (`"rcodesign"`\|`"ldid"`\|`"none"`), `audit-ipa` (`"true"`), `dsym-path`, `p12-{base64,file,password}`, `mobileprovision-{base64,file}`, `entitlements-path`, `upload-testflight` (`"false"`), `asc-{key-id,issuer-id,private-key}` | `root`, `ikernel`, `runner`, `guest-workspace`, `ipa-path` |
-| **`actions/stage-ios-sdk@v1`** (Recommended, Linux `x86_64` or `aarch64`, 0 macOS runners) | `accept-apple-license`, `ios-sdk-archive-url`, `ios-sdk-archive-sha256`, `xcode-archive-url` (streaming fallback), `xcode-archive-sha256`, `archive-headers` | `ios-sdk-path`, `clang-rt-ios-path`, `sha256` |
+| **`actions/stage-ios-sdk@v1`** (Recommended, Linux `x86_64` or `aarch64`, 0 macOS runners) | `accept-apple-license`, `ios-sdk-archive-url`, `ios-sdk-archive-sha256`, `xcode-archive-url` (streaming fallback), `xcode-archive-sha256`, `archive-headers`, `dyld-cache-path`, `frameworks` | `ios-sdk-path`, `clang-rt-ios-path`, `sha256` |
 | **`actions/seed-xcode-cache@v1`** (Mode C fallback, *not recommended*) | `accept-apple-license`, `xcode-path`, `xcode-version`, `thin-arm64` (`"true"`), `include-metal` (`"false"`), `emit-ios-sdk` (`"true"`), `cache-key-prefix` (`"xcode-linux-arm-v1"`) | `slim-cache-key`, `ios-sdk-cache-key`, `xcode-version`, `xcode-build`, `slim-sha256`, `ios-sdk-sha256` |
 | **`actions/restore-xcode-cache@v1`** (Mode C fallback, *not recommended*) | `accept-apple-license`, `component` (`"xcode-slim"`\|`"iphoneos-sdk"`), `cache-key-prefix`, `xcode-key-suffix`, `fail-on-cache-miss` (`"true"`), `staging-dir` | `cache-hit`, `archive-path`, `ios-sdk-path`, `clang-rt-ios-path`, `sha256`, `xcode-version` |
-| **`actions/test-binary@v1`** | `accept-apple-license`, `binary-path` *(required)*, `binary-args`, `env-vars`, `dsym-path`, `system` (`"macos"`\|`"ios"`), `ipsw-url`, `cache-ikernel`, `ikernel-cache-dir`, `rootfs-cache-{read-url,write-url,headers}`, `timeout-minutes` (`"15"`), `work-dir` | `exit-code`, `log-path`, `symbolicated-summary` |
-| **`actions/boot-and-test@v1`** | `accept-apple-license`, `system` (`"ios"`\|`"ipados"`\|`"watchos"`\|`"tvos"`\|`"macos"`), `device-model`, `dynamic-island` (`"auto"`\|`"always"`\|`"never"`), `ipsw-url`, `app-path`, `bundle-id`, `app-groups`, `gpu-record` (`"true"`), `gps-lat`, `gps-lon`, `clipboard-text`, `ui-script`, `verify-non-silent-audio` (`"false"`), `audio-rms-threshold` (`"0.002"`), `dsym-path`, `output-dir` (`"idroid-test-artifacts"`), `cache-ikernel`, `ikernel-cache-dir`, `rootfs-cache-{read-url,write-url,headers}`, `timeout-minutes` (`"30"`), `work-dir` | `screenshot-paths`, `audio-path`, `os-log-path`, `crash-detected`, `symbolicated-summary` |
+| **`actions/test-binary@v1`** | `accept-apple-license`, `binary-path` *(required)*, `binary-args`, `env-vars`, `dsym-path`, `system` (`"macos"`\|`"ios"`), `ipsw-url`, `free-disk-space` (`"true"`), `nano-rootfs` (`"false"`), `cache-ikernel`, `ikernel-cache-dir`, `rootfs-cache-{read-url,write-url,headers}`, `timeout-minutes` (`"15"`), `work-dir` | `exit-code`, `log-path`, `symbolicated-summary` |
+| **`actions/boot-and-test@v1`** | `accept-apple-license`, `system` (`"ios"`\|`"ipados"`\|`"watchos"`\|`"tvos"`\|`"macos"`), `device-model`, `dynamic-island` (`"auto"`\|`"always"`\|`"never"`), `ipsw-url`, `free-disk-space` (`"true"`), `app-path`, `bundle-id`, `app-groups`, `gpu-record` (`"true"`), `gps-lat`, `gps-lon`, `clipboard-text`, `inject-ui-probe` (`"true"`), `ui-script`, `verify-non-blank-screen` (`"false"`), `blank-screen-max-dominant` (`"0.985"`), `verify-non-silent-audio` (`"false"`), `audio-rms-threshold` (`"0.002"`), `dsym-path`, `output-dir` (`"idroid-test-artifacts"`), `cache-ikernel`, `ikernel-cache-dir`, `rootfs-cache-{read-url,write-url,headers}`, `timeout-minutes` (`"30"`), `work-dir` | `screenshot-paths`, `audio-path`, `os-log-path`, `crash-detected`, `symbolicated-summary`, `visual-checks-json` |
+| **`actions/cleanup-hook@v1`** | `accept-apple-license` (`"false"`), `scrub-paths` (`""`) | — *(registers unconditional `dist/post.mjs` removal)* |
 
 </details>
 

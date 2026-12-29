@@ -200,6 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--bundle-id", default="")
     p_bt.add_argument("--app-groups", default="")
     p_bt.add_argument("--no-gpu-record", action="store_true", help="Disable --gpu-record virtual Metal stub.")
+    p_bt.add_argument("--no-inject-ui-probe", action="store_true", help="Disable in-process UI tree probe dylib injection.")
     p_bt.add_argument("--gps-lat", default="")
     p_bt.add_argument("--gps-lon", default="")
     p_bt.add_argument("--clipboard-text", default="")
@@ -402,6 +403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             bundle_id=args.bundle_id,
             app_groups=args.app_groups,
             gpu_record=not args.no_gpu_record,
+            inject_ui_probe=not args.no_inject_ui_probe,
             gps_lat=args.gps_lat,
             gps_lon=args.gps_lon,
             clipboard_text=args.clipboard_text,

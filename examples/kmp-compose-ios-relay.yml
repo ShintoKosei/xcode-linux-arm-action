@@ -58,7 +58,7 @@ jobs:
       # Public Apple CLT components (MacOSX.sdk + libclang_rt.osx.a) are fetched by apple-cross-action;
       # iPhoneOS.sdk + libclang_rt.ios.a are streamed directly from your private S3/R2 URL below (0 macOS runners).
       - name: Setup Apple SDKs and LLVM cross-linker
-        uses: ShintoKosei/apple-cross-action/actions/setup@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup@v2
         with:
           accept-apple-sdk-license: "true"
 
@@ -74,7 +74,7 @@ jobs:
 
       - name: Unlock Kotlin/Native Linux ios_arm64 target (Kotlin 2.5.0 / CMP 1.13.0)
         id: kn
-        uses: ShintoKosei/apple-cross-action/actions/setup-kotlin-native@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup-kotlin-native@v2
         with:
           kotlin-version: "2.5.0"
           compose-version: "1.13.0"

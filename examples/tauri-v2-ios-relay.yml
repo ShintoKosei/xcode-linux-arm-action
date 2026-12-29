@@ -3,7 +3,7 @@
 # Job 1 (ubuntu-24.04):
 #   Builds the web frontend (Node 24) and cross-compiles the Rust (`edition = "2024"`)
 #   static library for `aarch64-apple-ios` natively on Linux using `dtolnay/rust-toolchain@stable`
-#   and `ShintoKosei/apple-cross-action/actions/setup@v1` (with `iPhoneOS.sdk`).
+#   and `ShintoKosei/apple-cross-action/actions/setup@v2` (with synthesized `iPhoneOS.sdk`).
 #
 # Job 2 (ubuntu-24.04-arm):
 #   Downloads the compiled `aarch64-apple-ios` static library + frontend dist, generates
@@ -12,10 +12,11 @@
 #   signs with `rcodesign`, and audits the resulting `.ipa`.
 #
 # Required repository secrets:
-#   - APPLE_SDK_ARCHIVE_URL      : Private URL to your archive containing MacOSX.sdk + iPhoneOS.sdk
-#   - APPLE_SDK_ARCHIVE_SHA256   : Expected SHA-256 of the SDK archive
 #   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst
 #   - XCODE_ARCHIVE_SHA256       : Expected SHA-256 of your slim Xcode .tar.zst
+# Optional repository secrets:
+#   - APPLE_SDK_ARCHIVE_URL      : Optional private archive URL containing MacOSX.sdk + iPhoneOS.sdk (omit to use zero-secret synthesized iPhoneOS.sdk default path)
+#   - APPLE_SDK_ARCHIVE_SHA256   : Optional expected SHA-256 of APPLE_SDK_ARCHIVE_URL
 #   - XCODE_ARCHIVE_HEADERS      : Optional HTTP auth headers
 #   - IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_MOBILEPROVISION_BASE64 : Optional signing credentials
 
@@ -57,9 +58,10 @@ jobs:
           targets: aarch64-apple-ios
 
       - name: Setup Apple SDKs and LLVM cross-compiler
-        uses: ShintoKosei/apple-cross-action/actions/setup@v1
+        uses: ShintoKosei/apple-cross-action/actions/setup@v2
         with:
           accept-apple-sdk-license: "true"
+          enable-ios: "true"
           sdk-archive-url: ${{ secrets.APPLE_SDK_ARCHIVE_URL }}
           sdk-archive-sha256: ${{ secrets.APPLE_SDK_ARCHIVE_SHA256 }}
 

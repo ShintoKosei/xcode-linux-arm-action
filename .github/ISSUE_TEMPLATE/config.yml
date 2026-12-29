@@ -3,6 +3,6 @@ contact_links:
   - name: Security Vulnerability Report
     url: https://github.com/ShintoKosei/xcode-linux-arm-action/security/advisories/new
     about: Privately report security issues without opening a public issue.
-  - name: macOS Cross-Compilation & x86_64 WSL2 Builds (macos-cross-action)
-    url: https://github.com/ShintoKosei/macos-cross-action
-    about: Companion Apache-2.0 repository for building native macOS .app/.dmg and KMP iosArm64 frameworks on x86_64 Linux & WSL2.
+  - name: Apple Cross-Compilation & Zero-Mac Builds (apple-cross-action)
+    url: https://github.com/ShintoKosei/apple-cross-action
+    about: Companion Apache-2.0 repository for zero-Mac macOS/iOS/watchOS/tvOS/visionOS builds, signing, and packaging on Linux, Windows, WSL2, Android Termux, HarmonyOS 7 & iOS/iPadOS a-Shell.

@@ -127,3 +127,52 @@ def test_extract_root_app_zip_without_payload_wrapper(tmp_path: Path) -> None:
     extracted = runtime_testing._extract_app_bundle(app_zip, tmp_path / "Applications")
     assert extracted.name == "MacWidget.app"
     assert (extracted / "Contents" / "MacOS" / "MacWidget").is_file()
+
+
+def test_local_cli_boot_and_test_inject_ui_probe_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src import local_cli
+
+    captured: list[dict[str, object]] = []
+
+    def _fake_run_boot_and_test(**kwargs: object) -> dict[str, object]:
+        captured.append(dict(kwargs))
+        return {"exit_code": 0}
+
+    monkeypatch.setattr(local_cli, "run_boot_and_test", _fake_run_boot_and_test)
+    monkeypatch.setattr(local_cli, "enforce_local_arm64_or_signpost", lambda _cmd: True)
+    monkeypatch.setattr(local_cli, "enforce_apple_license", lambda _accepted: None)
+    monkeypatch.setattr(local_cli, "validate_rootfs_filesystem", lambda raw: Path(raw))
+
+    work_dir = tmp_path / "work"
+    out_dir = tmp_path / "out"
+
+    # Default: inject_ui_probe=True
+    rc_default = local_cli.main(
+        [
+            "boot-and-test",
+            "--accept-apple-license",
+            "--work-dir",
+            str(work_dir),
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc_default == 0
+    assert captured[-1]["inject_ui_probe"] is True
+
+    # Opt-out flag: --no-inject-ui-probe -> inject_ui_probe=False
+    rc_opt_out = local_cli.main(
+        [
+            "boot-and-test",
+            "--accept-apple-license",
+            "--no-inject-ui-probe",
+            "--work-dir",
+            str(work_dir),
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc_opt_out == 0
+    assert captured[-1]["inject_ui_probe"] is False

@@ -2,6 +2,30 @@
 
 All notable changes to `xcode-linux-arm-action` are documented in this file.
 
+## [v1.4.0] - 2026-12-30
+
+### English
+
+Syncs `xcode-linux-arm-action` with companion **`ShintoKosei/apple-cross-action@v2`** (`v2.0.0`, 5 non-Mac host platforms, 14 languages, pure-Rust/WASI `apple-cross-core`), adds local CLI `--no-inject-ui-probe` parity, upgrades all relay examples to `@v2` (including `<1s` `skip-sdk` fast-path signing for Flutter macOS Desktop), and closes documentation, Issue Template, and `SECURITY.md` errata.
+
+#### Added & Changed
+- **Local CLI `boot-and-test --no-inject-ui-probe` Parity (`src/local_cli.py`, `tests/test_v130_uitree_probe_ipa.py`)**: Exposed `--no-inject-ui-probe` on `boot-and-test` (`inject_ui_probe=not args.no_inject_ui_probe`) with unit tests covering both default `True` and opt-out `False`.
+- **Cross-Repo Relay Examples Upgraded to `apple-cross-action@v2` (`examples/*.yml`)**: Upgraded all `ShintoKosei/apple-cross-action/...` workflow references from `@v1` to `@v2`, added explicit `ipa-out: dist-ios/MyApp-arm64.ipa` alignment in `examples/zero-secret-fullstack-swiftui-e2e.yml`, enabled `skip-sdk: "true"` (`<1s` pure-Rust fast path) in `examples/flutter-macos-desktop.yml`, and marked `APPLE_SDK_ARCHIVE_URL`/`SHA256` as optional on `examples/nsh-ios-relay.yml` & `examples/tauri-v2-ios-relay.yml`.
+- **Issue Templates, `SECURITY.md` & Reference Documentation Overhaul (`.github/ISSUE_TEMPLATE/*.yml`, `SECURITY.md`, `README.md`, `README.zh-CN.md`, `CHANGELOG.md`)**:
+  - Updated Issue Templates & `SECURITY.md` for `apple-cross-action`, `Rooted Android 16 Termux`, `cache` / zero-Xcode (`test-binary` & `boot-and-test`) modes, and ephemeral `.p8` key teardown scrubbing.
+  - Completed bilingual `README.md` & `README.zh-CN.md` reference tables (`stage-ios-sdk` `dyld-cache-path`/`frameworks`, `test-binary` `free-disk-space`/`nano-rootfs`, `boot-and-test` `free-disk-space`/`inject-ui-probe`/`verify-non-blank-screen`/`blank-screen-max-dominant`/`visual-checks-json`, and `actions/cleanup-hook@v1`), fixed `ipados` default model (`iPad14,1`), listed all 16 declarative `ui-script` DSL commands, documented all 8 local CLI subcommands (`bin/xcode-linux-arm` & `bin/xcode-arm.ps1` + Rooted Android 16 Termux), and corrected `v1.2.0` visual-regression & `ui-script` DSL terminology.
+
+### 简体中文
+
+同步对接姊妹仓 **`ShintoKosei/apple-cross-action@v2`**（`v2.0.0`、5 大非 Mac 宿主平台、14 门语言与纯 Rust/WASI `apple-cross-core`），补齐本地 CLI `--no-inject-ui-probe` 参数、将全部接力示例升级至 `@v2`（含 Flutter macOS 桌面端 `<1s` `skip-sdk` 纯 Rust 快路径），并清零文档、Issue 模板与 `SECURITY.md` 勘误。
+
+#### 新增与变更
+- **本地 CLI `boot-and-test --no-inject-ui-probe` 对齐（`src/local_cli.py`、`tests/test_v130_uitree_probe_ipa.py`）**：为 `boot-and-test` 补接 `--no-inject-ui-probe` 参数（`inject_ui_probe=not args.no_inject_ui_probe`）并补齐默认 `True` 与禁用 `False` 单测覆盖。
+- **跨仓接力示例全面升级至 `apple-cross-action@v2`（`examples/*.yml`）**：将全部 `ShintoKosei/apple-cross-action/...` 引用升为 `@v2`；在 `examples/zero-secret-fullstack-swiftui-e2e.yml` 补齐 `ipa-out: dist-ios/MyApp-arm64.ipa` 与 Job 2 对齐；在 `examples/flutter-macos-desktop.yml` 启用 `skip-sdk: "true"` 纯 Rust `<1s` 快路径；在 `examples/nsh-ios-relay.yml` 与 `examples/tauri-v2-ios-relay.yml` 将 `APPLE_SDK_ARCHIVE_URL`/`SHA256` 降标为可选。
+- **Issue 模板、`SECURITY.md` 与双语文档全面勘误（`.github/ISSUE_TEMPLATE/*.yml`、`SECURITY.md`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`）**：
+  - 同步 Issue 模板与 `SECURITY.md` 至 `apple-cross-action`，补入 `Rooted Android 16 Termux`、`cache` / 免 Xcode（`test-binary` 与 `boot-and-test`）模式及 `.p8` 临时私钥擦除说明。
+  - 补全双语 `README.md` 与 `README.zh-CN.md` 参数速查表（`stage-ios-sdk`、`test-binary`、`boot-and-test` 全量新增输入输出及 `actions/cleanup-hook@v1`）、修正 `ipados` 默认机型为 `iPad14,1`、补齐 16 条声明式 `ui-script` DSL 指令、重写 8 子命令本地 CLI（`bin/xcode-linux-arm` 与 `bin/xcode-arm.ps1` + Rooted Android 16 Termux 用法），并修正 `v1.2.0` 视觉比对与 `ui-script` DSL 表述。
+
 ## [v1.3.0] - 2026-12-28
 
 ### English
@@ -29,8 +53,8 @@ Adds **zero-Xcode in-process UI & accessibility tree probe dylib injection** and
 Adds the **Visual Regression Engine**, **Semantic UI E2E Automation**, **Zero-Secret IPSW `dyld_shared_cache` TBD v4 Extractor**, and **Rooted Android Termux host support** — closing the full loop from zero-Xcode SwiftUI builds to headless iOS runtime verification on ARM64 Linux and Android.
 
 #### Added
-- **Visual Regression Engine (`src/visual_regression.py`)**: Pure-Python PNG SSIM / pixel-diff engine with golden-baseline comparison, diff-heatmap generation, and configurable threshold gating in `actions/boot-and-test`.
-- **Semantic UI E2E Automation (`actions/boot-and-test`, `src/guest_boot_helper.c`, `src/runtime_testing.py`)**: Declarative JSON/YAML UI test script execution (accessibility tap, text assertion, wait, and screenshot capture) inside headless iOS guests.
+- **Visual Regression Engine (`src/visual_regression.py`)**: Pure-Python PNG PSNR / entropy & pixel-diff engine with golden-baseline comparison, diff-heatmap generation, and configurable threshold gating in `actions/boot-and-test`.
+- **Semantic UI E2E Automation (`actions/boot-and-test`, `src/guest_boot_helper.c`, `src/runtime_testing.py`)**: Declarative line-oriented ui-script DSL execution (accessibility tap, text assertion, wait, and screenshot capture) inside headless iOS guests.
 - **Zero-Secret IPSW `dyld_shared_cache` TBD v4 Extractor (`src/ipsw_tbd_extractor.py`, `actions/stage-ios-sdk`)**: Clean-Room pure-Python extractor emitting linker-ready `.tbd` v4 symbol stubs from local iOS caches with zero redistribution.
 - **Rooted Android Termux Support & Windows Launcher (`src/build_idroid.sh`, `bin/xcode-arm.ps1`, `bin/xcode-linux-arm`)**: Adds rooted Termux host detection, PowerShell AST-verified launcher with `x86_64` signposting, and `examples/zero-secret-fullstack-swiftui-e2e.yml`.
 
@@ -39,8 +63,8 @@ Adds the **Visual Regression Engine**, **Semantic UI E2E Automation**, **Zero-Se
 新增**视觉回归比对引擎**、**语义化 UI 自动化 E2E**、**零密钥 IPSW `dyld_shared_cache` TBD v4 提取器**与 **Root Android Termux 宿主支持**，打通零 Xcode SwiftUI 编译到无头 iOS 运行时验收的完整闭环。
 
 #### 新增
-- **视觉回归引擎（`src/visual_regression.py`）**：纯 Python PNG SSIM / 像素差分比对，支持基准图校验、热力差分图输出及可配置阈值门禁。
-- **语义化 UI E2E 自动化（`actions/boot-and-test`、`src/guest_boot_helper.c`、`src/runtime_testing.py`）**：支持在无头 iOS Guest 内执行声明式 UI 点击、文本断言、等待与截屏脚本。
+- **视觉回归引擎（`src/visual_regression.py`）**：纯 Python PNG PSNR / 熵值与像素差分比对，支持基准图校验、热力差分图输出及可配置阈值门禁。
+- **语义化 UI E2E 自动化（`actions/boot-and-test`、`src/guest_boot_helper.c`、`src/runtime_testing.py`）**：支持在无头 iOS Guest 内执行声明式逐行 `ui-script` DSL（UI 点击、文本断言、等待与截屏脚本）。
 - **零密钥 IPSW `dyld_shared_cache` TBD v4 提取器（`src/ipsw_tbd_extractor.py`、`actions/stage-ios-sdk`）**：洁净室纯 Python 从本地缓存生成 `.tbd` v4 符号存根，零二进制再分发。
 - **Root Android Termux 支持与 Windows 启动器（`src/build_idroid.sh`、`bin/xcode-arm.ps1`、`bin/xcode-linux-arm`）**：补齐 Termux 宿主适配、通过 AST 校验的 PowerShell 启动器（含 `x86_64` 引导）及完整示例 `examples/zero-secret-fullstack-swiftui-e2e.yml`。
 

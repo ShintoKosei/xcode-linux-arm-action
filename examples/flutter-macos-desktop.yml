@@ -7,7 +7,7 @@
 #
 # Job 2 (ubuntu-24.04):
 #   Packages, signs bottom-up (ad-hoc or Developer ID + notarization), and creates a
-#   verified UDIF `UDZO` macOS `.dmg` using `ShintoKosei/apple-cross-action/actions/package@v1`.
+#   verified UDIF `UDZO` macOS `.dmg` using `ShintoKosei/apple-cross-action/actions/package@v2`.
 #
 # Required repository secrets:
 #   - XCODE_ARCHIVE_URL          : Private URL to your slim Xcode .tar.zst (including MacOSX.sdk)
@@ -94,14 +94,15 @@ jobs:
           name: flutter-macos-app-bundle
           path: staged/Runner.app
 
-      - name: Setup rcodesign and libdmg-hfsplus
-        uses: ShintoKosei/apple-cross-action/actions/setup@v1
+      - name: Setup pure-Rust apple-cross-core (skip-sdk <1s fast path)
+        uses: ShintoKosei/apple-cross-action/actions/setup@v2
         with:
           accept-apple-sdk-license: "true"
+          skip-sdk: "true"
 
       - name: Sign Runner.app bottom-up and package UDIF .dmg
         id: pkg
-        uses: ShintoKosei/apple-cross-action/actions/package@v1
+        uses: ShintoKosei/apple-cross-action/actions/package@v2
         with:
           app-name: "FlutterApp"
           bundle-id: "org.example.flutterapp"

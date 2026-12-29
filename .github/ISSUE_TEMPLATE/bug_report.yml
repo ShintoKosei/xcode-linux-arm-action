@@ -17,6 +17,7 @@ body:
         - "ubuntu-24.04-arm (GitHub-hosted)"
         - "ARM64 Linux (self-hosted aarch64)"
         - "Windows on ARM (ARM64 WSL2)"
+        - "Rooted Android 16 Termux"
         - "x86_64 Linux / WSL2 (preflight or 2-job relay)"
     validations:
       required: true
@@ -28,6 +29,8 @@ body:
       options:
         - "url (private .tar.zst archive)"
         - "xcfetch (Apple Developer cookies)"
+        - "cache (cached Xcode toolchain)"
+        - "zero-Xcode (test-binary / boot-and-test)"
         - "N/A (build_idroid / packaging / docs)"
     validations:
       required: true
@@ -36,7 +39,7 @@ body:
     id: action_ref
     attributes:
       label: Action Version / Ref
-      placeholder: "e.g. ShintoKosei/xcode-linux-arm-action@v1 or v1.0.0"
+      placeholder: "e.g. ShintoKosei/xcode-linux-arm-action@v1 or v1.4.0"
     validations:
       required: true
 
